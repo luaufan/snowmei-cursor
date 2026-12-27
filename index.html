@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en" class="play">
+<head>
+  <meta charset="utf-8">
+  <title>Snowmei Cursor — Snow Leopard Desktop &amp; Web Companion</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Interactive Cat Cursor recreation starring Snowmei (the snow leopard): live cursor playground, #sheet sprite inspector, 1:1 square post view, and native Linux fht-compositor overlay.">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Ccircle%20cx%3D%2232%22%20cy%3D%2234%22%20r%3D%2228%22%20fill%3D%22%23fafaf7%22%2F%3E%3Ccircle%20cx%3D%2218%22%20cy%3D%2218%22%20r%3D%229%22%20fill%3D%22%236e7179%22%2F%3E%3Ccircle%20cx%3D%2246%22%20cy%3D%2218%22%20r%3D%229%22%20fill%3D%22%236e7179%22%2F%3E%3Ccircle%20cx%3D%2232%22%20cy%3D%2234%22%20r%3D%2221%22%20fill%3D%22%23f1f2f4%22%2F%3E%3Ccircle%20cx%3D%2224%22%20cy%3D%2232%22%20r%3D%225.2%22%20fill%3D%22%23171110%22%2F%3E%3Ccircle%20cx%3D%2240%22%20cy%3D%2232%22%20r%3D%225.2%22%20fill%3D%22%23171110%22%2F%3E%3Ccircle%20cx%3D%2222.5%22%20cy%3D%2230.2%22%20r%3D%221.6%22%20fill%3D%22%23fff%22%2F%3E%3Ccircle%20cx%3D%2238.5%22%20cy%3D%2230.2%22%20r%3D%221.6%22%20fill%3D%22%23fff%22%2F%3E%3Cellipse%20cx%3D%2232%22%20cy%3D%2240%22%20rx%3D%223.8%22%20ry%3D%222.6%22%20fill%3D%22%232d2d32%22%2F%3E%3C%2Fsvg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a href="#play" class="brand" id="brand-link">
+      <svg viewBox="0 0 64 64" aria-hidden="true">
+        <circle cx="32" cy="34" r="29" fill="#fafaf7"/>
+        <circle cx="17" cy="18" r="9.5" fill="#6e7179"/>
+        <circle cx="17" cy="18" r="5" fill="#dfd1d2"/>
+        <circle cx="47" cy="18" r="9.5" fill="#6e7179"/>
+        <circle cx="47" cy="18" r="5" fill="#dfd1d2"/>
+        <ellipse cx="32" cy="34" rx="22" ry="19.5" fill="#f1f2f4"/>
+        <circle cx="29" cy="21" r="1.3" fill="#3d3f45"/>
+        <circle cx="35" cy="21" r="1.3" fill="#3d3f45"/>
+        <circle cx="32" cy="23.5" r="1.3" fill="#3d3f45"/>
+        <circle cx="23.5" cy="32" r="5.6" fill="#171110"/>
+        <circle cx="40.5" cy="32" r="5.6" fill="#171110"/>
+        <circle cx="21.8" cy="30.2" r="1.7" fill="#ffffff"/>
+        <circle cx="38.8" cy="30.2" r="1.7" fill="#ffffff"/>
+        <ellipse cx="32" cy="40.5" rx="4.2" ry="2.7" fill="#2d2d32"/>
+        <path d="M27.5 44.5 Q30 47 32 43.2 Q34 47 36.5 44.5" fill="none" stroke="#1e1e22" stroke-width="2" stroke-linecap="round"/>
+      </svg>
+      <span>Snowmei cursor</span>
+      <span class="badge">fht-compositor</span>
+    </a>
+
+    <nav class="views" aria-label="Views">
+      <a href="#showcase" data-view="showcase" class="cta">Showcase</a>
+      <a href="#play" data-view="play" aria-current="page">Playground</a>
+      <a href="#sheet" data-view="sheet">Sprite sheet</a>
+      <button type="button" id="sq-toggle" class="nav-btn" aria-pressed="false" title="1:1 Square post view">1:1</button>
+    </nav>
+
+    <div class="header-controls">
+      <button type="button" id="sound-btn" aria-pressed="true" aria-label="Sound" title="Toggle sound (shift-click or hover for volume)">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path class="s" d="M3 9.5h3.5L11 5.5v13l-4.5-4H3z"/>
+          <path class="w" d="M14.8 9.2a4 4 0 0 1 0 5.6M17.8 6.4a8 8 0 0 1 0 11.2"/>
+          <path class="x" d="M15.5 9.5l5 5M20.5 9.5l-5 5"/>
+        </svg>
+      </button>
+      <div id="coats" role="group" aria-label="Choose coat"></div>
+    </div>
+  </header>
+
+  <div id="vol-wrap" hidden role="slider" tabindex="0" aria-orientation="vertical" aria-label="Volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="65">
+    <div id="vol-fill"></div>
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M3 9.5h3.5L11 5.5v13l-4.5-4H3z" fill="currentColor"/>
+    </svg>
+  </div>
+
+  <!-- ================= PLAYGROUND VIEW ================= -->
+  <main id="view-play" aria-label="Playground">
+    <div class="play-bar">
+      <div class="play-hint">
+        <strong>Snowmei</strong>
+        <span class="dot"></span>
+        <span>Click to swat &amp; paw print</span>
+        <span class="dot"></span>
+        <span>Scroll to roll</span>
+        <span class="dot"></span>
+        <span>Shake to tumble</span>
+        <span class="dot"></span>
+        <span>Drag yarn ball</span>
+      </div>
+
+      <div class="play-tools">
+        <button type="button" class="chip" id="toggle-mode" aria-pressed="false" title="Toggle Lit vs Flat figurine shading">Lit figurine</button>
+        <button type="button" class="chip" id="toggle-sticker" aria-pressed="true" title="Toggle white die-cut sticker outline">Sticker</button>
+        <button type="button" class="chip" id="toggle-bones-play" aria-pressed="false">Bones</button>
+        <button type="button" class="chip" id="toggle-yarn" aria-pressed="true">Yarn</button>
+        <button type="button" class="chip" id="toggle-cursor" aria-pressed="false" title="Hide OS cursor inside Playground">Hide cursor</button>
+      </div>
+    </div>
+
+    <div id="moves" role="group" aria-label="Snowmei animations"></div>
+  </main>
+
+  <!-- ================= SPRITE SHEET (#sheet) ================= -->
+  <main id="view-sheet" aria-label="Sprite sheet" hidden>
+    <div class="sheet-header">
+      <div>
+        <h2>Sprite sheet &amp; rig inspector</h2>
+        <p>Inspect every frame, spin all 8 compass angles, toggle the skeleton bones, and export PNG + JSON metadata.</p>
+      </div>
+      <div class="sheet-actions">
+        <button type="button" class="b" id="sheet-mode" aria-pressed="false">Lit mode</button>
+        <button type="button" class="b" id="sheet-sticker" aria-pressed="true">Sticker</button>
+        <button type="button" class="b primary" id="export-png">Export PNG sheet</button>
+        <button type="button" class="b" id="export-json">Export JSON</button>
+      </div>
+    </div>
+
+    <div id="player">
+      <canvas id="sheet-view" role="img" aria-label="Selected animation preview"></canvas>
+      <div id="panel">
+        <div id="clips" role="group" aria-label="Clip"></div>
+
+        <div id="transport">
+          <div class="row">
+            <button type="button" class="b" id="prev-frame" aria-label="Previous frame">
+              <svg viewBox="0 0 20 20"><path d="M12.5 4.5 7 10l5.5 5.5"/></svg>
+            </button>
+            <button type="button" class="b" id="play-pause" aria-label="Pause">
+              <svg viewBox="0 0 20 20"><path class="solid" id="play-icon" d="M6 4h3v12H6zM11 4h3v12h-3z"/></svg>
+            </button>
+            <button type="button" class="b" id="next-frame" aria-label="Next frame">
+              <svg viewBox="0 0 20 20"><path d="M7.5 4.5 13 10l-5.5 5.5"/></svg>
+            </button>
+            <p id="frame-info">Frame 1 / 32</p>
+          </div>
+          <input id="scrub" type="range" min="0" max="31" step="1" value="0" aria-label="Frame scrubber">
+        </div>
+
+        <div id="aim">
+          <div id="dirs" role="group" aria-label="Direction"></div>
+          <div id="opts">
+            <div class="row" id="speed-btns" role="group" aria-label="Speed"></div>
+            <div class="row">
+              <button type="button" class="b" id="bones-btn" aria-pressed="false">Show bones</button>
+              <button type="button" class="b" id="disc-btn" aria-pressed="true">Studio disc</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="rows"></div>
+  </main>
+
+  <!-- ================= 1:1 SQUARE POST MODE ================= -->
+  <div id="square-frame" hidden aria-label="1:1 Square post layout">
+    <div class="sq-bar">
+      <div class="brand" style="font-size:17px">
+        <span>Snowmei cursor</span>
+      </div>
+      <div class="sq-tabs" role="group" aria-label="Square tabs">
+        <button type="button" data-sq="play" aria-pressed="true">Playground</button>
+        <button type="button" data-sq="sheet" aria-pressed="false">Sprite sheet</button>
+        <button type="button" data-sq="rig" aria-pressed="false">Mechanism</button>
+      </div>
+      <button type="button" class="b" id="sq-close" aria-label="Exit 1:1 mode">Done</button>
+    </div>
+    <div class="sq-body">
+      <canvas id="sq-canvas"></canvas>
+    </div>
+    <div class="sq-footer" id="sq-footer"></div>
+  </div>
+
+  <!-- ================= SHOWCASE (#showcase) ================= -->
+  <main id="view-showcase" aria-label="Snowmei Cursor Showcase" hidden>
+    <section class="hero">
+      <div class="hero-copy">
+        <h2>Give your cursor a snow leopard</h2>
+        <p class="lead">
+          Snowmei follows your mouse across the playground and straight onto your real Linux <strong>fht-compositor</strong> desktop.
+          Big liquid-black Mei Mei eyes, short rounded dark-rimmed ears, rosettes, charcoal-tipped tail, and her signature <em>*paws at you*</em> toe beans.
+        </p>
+        <div class="pill-row">
+          <a href="#play" class="btn-hero amber" data-view="play">Open Playground</a>
+          <a href="#sheet" class="btn-hero dark" data-view="sheet">Inspect Sprite Sheet</a>
+          <button type="button" class="btn-hero light" id="showcase-download-xcursor">View fht-compositor setup</button>
+        </div>
+        <p class="hero-specs">
+          Free &amp; local-first · Pure procedural WebGL-free Canvas + Web Audio · Native Wayland <code>zwlr_layer_shell_v1</code> overlay + XCursor theme
+        </p>
+      </div>
+      <div class="hero-visual">
+        <img src="assets/snow_leopard_hero.png" alt="Cycles 3D render of the Snowmei snow leopard collectible figurine raising one paw with black toe beans">
+        <p class="hero-caption">Baku / Blender 5.3 Cycles render of Snowmei (<code>snow_leopard_figurine.blend</code>)</p>
+      </div>
+    </section>
+
+    <section class="section-block">
+      <h3>Interactive moves &amp; desktop polish</h3>
+      <p>Inspired by Cat Cursor's playful moves, click clarity, and sound controls, rebuilt cleanly around Snowmei.</p>
+      <div class="feature-grid">
+        <article class="card">
+          <h4>It reacts to everything you do</h4>
+          <p>Snowmei walks and runs after your cursor, sits and flashes her black toe beans when idle, swats on click, rolls into a fluffy ball on scroll, tumbles when shaken, chases the yarn ball, and naps with floating Zzzs.</p>
+        </article>
+        <article class="card">
+          <h4>You always see where you click</h4>
+          <p>Every click leaves a crisp, fast-fading paw print marker at the exact click coordinates, while the optional die-cut white sticker outline keeps Snowmei readable on both light and dark wallpapers.</p>
+        </article>
+        <article class="card">
+          <h4>Synthesized sounds, zero clutter</h4>
+          <p>Built-in Web Audio API chirps, soft purr rumbles, paw swats, tumble whooshes, and yarn thumps. Mute with one tap or drag the vertical volume slider to dial it down.</p>
+        </article>
+        <article class="card" id="fht-card">
+          <h4>Native Wayland overlay for fht-compositor</h4>
+          <p>Uses <code>zwlr_layer_shell_v1</code> (GTK4 + <code>Gtk4LayerShell</code>) with an empty input region for 100% click-through, reading live cursor coordinates from the active <code>fhtc-*.socket</code> at ~0.12 ms/call. Zero compositor restart required.</p>
+          <pre>fish desktop/launch_overlay.fish start
+fish desktop/install_xcursor.fish</pre>
+        </article>
+      </div>
+    </section>
+
+    <section class="section-block">
+      <h3>Pick your figurine coat</h3>
+      <p>Snowmei leads the lineup with her custom rounded snow-leopard ears, forehead speckles, cheek stripes, rosettes, and chunky toe beans. Switch coats anytime from the playground header or below.</p>
+      <div class="coat-gallery" id="coat-gallery"></div>
+    </section>
+
+    <section class="section-block">
+      <h3>3D figurine turnaround</h3>
+      <p>The four-angle Cycles turnaround sheet from Blender 5.3 / Baku that guides Snowmei's procedural rig and generates the native XCursor sprites.</p>
+      <div class="card turnaround-card">
+        <img src="assets/snow_leopard_turnaround.png" alt="Snowmei four-angle turnaround: Hero 3/4, Front, Side +X, and Back 3/4">
+      </div>
+    </section>
+
+    <section class="section-block">
+      <h3>FAQ</h3>
+      <div class="faq-list">
+        <details open>
+          <summary>How do I run the web app locally?</summary>
+          <p>Serve this folder with <code>python3 -m http.server 8765</code> and open <code>http://localhost:8765/</code> (or jump straight to <code>#sheet</code> or <code>#showcase</code>).</p>
+        </details>
+        <details>
+          <summary>Does it disturb my running fht-compositor session?</summary>
+          <p>No. <code>desktop/snowmei_overlay.py</code> attaches as a regular click-through Wayland layer-shell client on <code>LAYER_OVERLAY</code> and reads <code>cursor-position</code> over the live Unix socket without modifying <code>compositor.toml</code> or restarting the compositor.</p>
+        </details>
+        <details>
+          <summary>How do I use the Snowmei XCursor theme?</summary>
+          <p>Run <code>fish desktop/install_xcursor.fish</code> to install the generated <code>Snowmei</code> theme under <code>~/.local/share/icons/Snowmei</code>, then test it in any app or configure your cursor theme in your compositor settings when you're ready.</p>
+        </details>
+        <details>
+          <summary>Does it make network requests or collect data?</summary>
+          <p>No. Everything runs 100% locally offline: procedural Canvas rig, synthesized Web Audio sounds, local PNG/JSON exports, and local Wayland overlay.</p>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <!-- Right-click cute mini menu -->
+  <div id="ctx-menu" class="ctx-menu" hidden role="menu">
+    <button type="button" data-act="paw">Paw swat <span>*pat*</span></button>
+    <button type="button" data-act="meow">Meow <span>chirp</span></button>
+    <button type="button" data-act="purr">Purr &amp; turn <span>360°</span></button>
+    <button type="button" data-act="stretch">Stretch</button>
+    <button type="button" data-act="sleep">Take a nap <span>Zzz</span></button>
+    <hr>
+    <button type="button" data-act="sheet">Open Sprite sheet</button>
+  </div>
+
+  <!-- Full-viewport live playground canvas -->
+  <canvas id="cat-canvas" aria-hidden="true"></canvas>
+
+  <script src="rig.js"></script>
+  <script src="audio.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
