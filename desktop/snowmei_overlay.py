@@ -879,6 +879,20 @@ def main() -> int:
     if args.self_test:
         return run_self_test()
 
+    # Enforce a single live overlay instance across CLI, app, systemd, and fish launchers.
+    import fcntl
+    lock_path = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "snowmei-cursor.lock"
+    lock_fh = open(lock_path, "a+")
+    try:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("Snowmei overlay is already running.", file=sys.stderr)
+        return 0
+    lock_fh.seek(0)
+    lock_fh.truncate()
+    lock_fh.write(f"{os.getpid()}\n")
+    lock_fh.flush()
+
     sock = find_live_fht_socket()
     if not sock:
         print("Error: could not find a live fht-compositor IPC socket.", file=sys.stderr)

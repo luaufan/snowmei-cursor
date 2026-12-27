@@ -28,18 +28,20 @@ Native Linux Wayland (`fht-compositor`) animated desktop cursor starring **Snowm
 
 ### Option 1: User-local install (recommended, no root)
 
+Works in `bash`, `zsh`, or any POSIX shell (a `fish` script is also included at `packaging/install.fish`):
+
 ```sh
-fish packaging/install.fish
+sh packaging/install.sh
 # Optional extras:
-fish packaging/install.fish --with-xcursor --enable-service
+sh packaging/install.sh --with-xcursor --enable-service
 ```
 
-Installs commands into `~/.local/bin/`, runtime files into `~/.local/share/snowmei-cursor/`, a desktop launcher (`Snowmei Cursor`), an app icon, and a `systemd --user` unit (`snowmei-cursor.service`). Uninstall anytime with `fish packaging/install.fish --uninstall`.
+Installs commands into `~/.local/bin/`, runtime files into `~/.local/share/snowmei-cursor/`, a desktop launcher (`Snowmei Cursor`), an app icon, and a `systemd --user` unit (`snowmei-cursor.service`). Uninstall anytime with `sh packaging/install.sh --uninstall`.
 
 ### Option 2: Debian/Ubuntu `.deb` package
 
 ```sh
-fish packaging/build_deb.fish
+sh packaging/build_deb.sh
 sudo dpkg -i dist/snowmei-cursor_0.1.0_all.deb
 ```
 
@@ -54,13 +56,13 @@ Builds a pure-Python wheel and source tarball in `dist/` (system GTK4/PyGObject/
 ### Option 4: Run directly from checkout
 
 ```sh
-fish desktop/launch.fish start
-fish desktop/launch.fish app
-fish desktop/launch.fish status
-fish desktop/launch.fish toggle
-fish desktop/launch.fish trigger rollUp
-fish desktop/launch.fish stop
+python3 desktop/cli.py start
+python3 desktop/cli.py app
+python3 desktop/cli.py status
+python3 desktop/cli.py stop
 ```
+
+(Or use `fish desktop/launch.fish [start|stop|toggle|app|status|trigger <clip>]` if you use fish.)
 
 ## CLI Usage
 

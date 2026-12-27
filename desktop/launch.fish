@@ -43,6 +43,7 @@ switch $cmd
             end
             rm -f $pidfile
         end
+        pkill -TERM -u (id -u) -f "snowmei_overlay\.py" 2>/dev/null; or true
         echo "Stopped Snowmei overlay"
     case toggle
         _send_ctl toggle

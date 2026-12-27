@@ -312,6 +312,15 @@ class SnowmeiAppWindow(Gtk.ApplicationWindow):
 
     def on_stop(self, _b: Gtk.Button) -> None:
         ctl_send("quit")
+        my_pid = os.getpid()
+        for proc_dir in Path("/proc").iterdir():
+            if not proc_dir.name.isdigit() or int(proc_dir.name) == my_pid:
+                continue
+            try:
+                if b"snowmei_overlay.py" in (proc_dir / "cmdline").read_bytes() and proc_dir.stat().st_uid == os.getuid():
+                    os.kill(int(proc_dir.name), signal.SIGTERM)
+            except OSError:
+                pass
         GLib.timeout_add(400, self.refresh_status)
 
     def on_toggle_pause(self, _b: Gtk.Button) -> None:

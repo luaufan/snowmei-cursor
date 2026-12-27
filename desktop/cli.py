@@ -110,6 +110,20 @@ def run_ctl() -> None:
                     pf.unlink()
                 except OSError:
                     pass
+        # Sweep any stray overlay instances (e.g. started directly from the app or before lock existed)
+        my_pid = os.getpid()
+        for proc_dir in Path("/proc").iterdir():
+            if not proc_dir.name.isdigit():
+                continue
+            pid = int(proc_dir.name)
+            if pid == my_pid:
+                continue
+            try:
+                cmd_raw = (proc_dir / "cmdline").read_bytes()
+                if b"snowmei_overlay.py" in cmd_raw and proc_dir.stat().st_uid == os.getuid():
+                    os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
         print("Stopped Snowmei overlay")
         raise SystemExit(0)
 
@@ -151,3 +165,7 @@ def run_ctl() -> None:
 
     print("Usage: snowmei-cursor-ctl [start|stop|toggle|status|reload|app|trigger <clip>]", file=sys.stderr)
     raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    run_ctl()
