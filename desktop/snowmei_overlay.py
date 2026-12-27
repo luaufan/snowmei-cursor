@@ -697,8 +697,19 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
             if self.clip == "spinFall":
                 self.shake_samples.clear()
             elif self.clip in ("pawLeft", "pawRight", "pawBoth", "meow"):
-                rest_yaw = -0.42 if anchor_mode == "paw" else 0.0
-                self.cat_yaw = _lerp_angle(self.cat_yaw, rest_yaw, 1.0 - math.exp(-14.0 * dt))
+                if anchor_mode == "paw":
+                    aim_x, aim_y = (
+                        self.swat_screen
+                        if (self.clip != "meow" and self.swat_screen is not None)
+                        else (self.cursor_x, self.cursor_y)
+                    )
+                    if math.hypot(aim_x - self.cat_x, aim_y - self.cat_y) > 2.0:
+                        rest_yaw = math.atan2(aim_x - self.cat_x, aim_y - self.cat_y)
+                    else:
+                        rest_yaw = self.cat_yaw
+                else:
+                    rest_yaw = 0.0
+                self.cat_yaw = _lerp_angle(self.cat_yaw, rest_yaw, 1.0 - math.exp(-28.0 * dt))
                 if anchor_mode == "paw":
                     self.cat_x += dx * (1.0 - math.exp(-26.0 * dt))
                     self.cat_y += dy * (1.0 - math.exp(-26.0 * dt))
