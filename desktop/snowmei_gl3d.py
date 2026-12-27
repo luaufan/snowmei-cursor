@@ -1,0 +1,985 @@
+#!/usr/bin/env python3
+"""Real-time GPU 3D SDF raymarched Snowmei figurine engine (GLSL ES 3.00).
+
+Uses NVIDIA EGL / GLESv2 directly (zero pip installs, zero Rust compile wait):
+  - True smooth-min (smin) metaball body: seamless vinyl figurine continuity matching
+    snow_leopard_hero.png, with ZERO stacked-circle seams.
+  - True 3D ray-surface intersection, per-pixel surface normals, 5-tap SDF ambient
+    occlusion, soft studio 3-point lighting, Fresnel rim, and ground contact shadow.
+  - True 3D embedded glossy liquid-black Mei Mei eyeballs inside shallow carved sockets
+    (curve smoothly around the skull, NEVER pop off or disappear early!).
+  - 100% bone-local 3D surface-locked Snowmei markings: forehead speckles, smoky nose
+    bridge, cheek stripes, smoky rounded ear rims, dusty-pink ear cups, flank/back
+    rosettes, and arc-length-locked tail rings + dark charcoal rounded tip.
+  - Distinct articulated 2-bone IK limbs with 3D-embossed chunky glossy black toe beans.
+  - Razor-sharp SDF-derived die-cut white sticker outline + soft drop shadow.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import math
+from typing import Any, Optional
+
+import numpy as np
+from PIL import Image
+
+import snowmei_rig as rig
+
+# ---------------------------------------------------------------------------
+# GLSL ES 3.00 Shaders
+# ---------------------------------------------------------------------------
+
+VERT_SHADER = """#version 300 es
+precision highp float;
+const vec2 POS[3] = vec2[3](
+    vec2(-1.0, -1.0),
+    vec2( 3.0, -1.0),
+    vec2(-1.0,  3.0)
+);
+out vec2 vUv;
+void main() {
+    gl_Position = vec4(POS[gl_VertexID], 0.0, 1.0);
+    vUv = POS[gl_VertexID] * 0.5 + 0.5;
+}
+"""
+
+FRAG_SHADER = """#version 300 es
+precision highp float;
+
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform vec2 uRes;
+uniform float uScale;       // world framing scale (~1.0 standard)
+uniform float uYaw;         // camera orbit angle around Y (cat heading)
+uniform float uLit;         // 1.0 = studio Cycles-style lit, 0.0 = flat toon
+uniform float uSticker;     // 1.0 = die-cut white sticker outline
+uniform float uEarStyle;    // 0.0 = round (Snowmei), 1.0 = pointy, 2.0 = fold
+
+// Coat colors
+uniform vec3 uFurColor;
+uniform vec3 uFurShade;
+uniform vec3 uEarOuter;
+uniform vec3 uEarInner;
+uniform vec3 uMarkColor;
+uniform vec3 uEyeOuter;
+uniform vec3 uEyeInner;
+uniform vec3 uNoseColor;
+uniform vec3 uPadColor;
+uniform vec3 uTailTip;
+uniform vec3 uStickerCol;
+uniform vec3 uTongueCol;
+uniform float uHasSpeckles;
+uniform float uHasRosettes;
+uniform float uHasCheeks;
+uniform float uHasTailRings;
+uniform float uHasBridge;
+uniform float uHasPupil;
+uniform float uEyeScale;
+uniform float uTailThick;
+
+// Posed 3D skeleton (world units: ground y=0, cat height ~66)
+uniform vec3 uPelvis;
+uniform vec3 uChest;
+uniform vec3 uHead;
+uniform mat3 uHeadRot;      // transforms world-offset into head-local space
+uniform vec3 uRootPos;      // root translation
+uniform mat3 uRootRotInv;   // transforms world->root-local
+uniform float uRootSquash;
+
+uniform vec4 uLegFL;        // xyz = paw pos, w = showPad (0..1)
+uniform vec4 uLegFR;
+uniform vec4 uLegBL;
+uniform vec4 uLegBR;
+uniform vec3 uTail[6];      // 6 spline control points (base -> tip)
+
+uniform float uEyeOpen;     // 0..1
+uniform float uEyeHappy;    // 0..1
+uniform float uEyeDizzy;    // 0..1
+uniform vec2 uEyeLook;      // -1..1
+uniform float uMouthOpen;   // 0..1
+uniform float uTime;
+
+// Material IDs
+const float MAT_FUR    = 1.0;
+const float MAT_EYE    = 2.0;
+const float MAT_NOSE   = 3.0;
+const float MAT_BEAN   = 4.0;
+const float MAT_MOUTH  = 5.0;
+const float MAT_EARIN  = 6.0;
+const float MAT_TAIL   = 7.0;
+const float MAT_TONGUE = 8.0;
+
+// Smooth minimum (exact metaball blend!)
+float smin(float a, float b, float k) {
+    float h = max(k - abs(a - b), 0.0) / k;
+    return min(a, b) - h * h * k * 0.25;
+}
+
+float smax(float a, float b, float k) {
+    return -smin(-a, -b, k);
+}
+
+float sdSphere(vec3 p, float r) {
+    return length(p) - r;
+}
+
+float sdEllipsoid(vec3 p, vec3 r) {
+    float k0 = length(p / r);
+    float k1 = length(p / (r * r));
+    return k0 * (k0 - 1.0) / max(k1, 1e-4);
+}
+
+float sdRoundCone(vec3 p, vec3 a, vec3 b, float r1, float r2) {
+    vec3 ba = b - a;
+    float l2 = dot(ba, ba);
+    if (l2 < 1e-5) return length(p - a) - max(r1, r2);
+    float rr = r1 - r2;
+    float a2 = l2 - rr * rr;
+    float il2 = 1.0 / l2;
+    vec3 pa = p - a;
+    float y = dot(pa, ba);
+    float z = y - l2;
+    vec3 xv = pa * l2 - ba * y;
+    float x2 = dot(xv, xv);
+    float y2 = y * y * l2;
+    float z2 = z * z * l2;
+    float k = sign(rr) * rr * rr * x2;
+    if (sign(z) * a2 * z2 > k) return sqrt(x2 + z2) * il2 - r2;
+    if (sign(y) * a2 * y2 < k) return sqrt(x2 + y2) * il2 - r1;
+    return (sqrt(max(x2 * a2 * il2, 0.0)) + y * rr) * il2 - r1;
+}
+
+float sdCapsule(vec3 p, vec3 a, vec3 b, float r) {
+    vec3 pa = p - a, ba = b - a;
+    float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-5), 0.0, 1.0);
+    return length(pa - ba * h) - r;
+}
+
+// Compute paw-local orientation so chunky black toe beans always face outward from raised paw!
+void pawBasis(vec3 paw, vec3 shoulder, float showPad, out vec3 fwd, out vec3 up, out vec3 right) {
+    vec3 limbDir = normalize(paw - shoulder + vec3(0.0, 0.0, 0.001));
+    // Blend from downward pad (standing) to forward-facing pad (*paws at you*!)
+    fwd = normalize(mix(vec3(0.0, -0.35, 0.94), limbDir, 0.35 * (1.0 - showPad)));
+    vec3 refUp = abs(fwd.y) > 0.92 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+    right = normalize(cross(refUp, fwd));
+    up = normalize(cross(fwd, right));
+}
+
+// Global scene SDF returning vec3(distance, materialId, tailParamS)
+vec3 mapScene(vec3 wp, out vec3 outBodyLocal, out vec3 outHeadLocal, out float outCrease) {
+    // Transform world point into root-local cat frame
+    vec3 rp = wp - (uRootPos + vec3(0.0, 14.0, 0.0));
+    rp = uRootRotInv * rp;
+    rp.y /= max(uRootSquash, 0.45);
+    vec3 p = rp + vec3(0.0, 14.0, 0.0);
+    outBodyLocal = p;
+
+    // 1. Compact, cozy Cat-Cursor pear torso (low soft belly, seamless chest -> rump!)
+    float dPel = sdEllipsoid(p - uPelvis, vec3(10.8, 9.6, 10.6));
+    float dCh  = sdEllipsoid(p - uChest,  vec3(9.4,  8.8,  9.5));
+    float dTorso = sdRoundCone(p, uPelvis, uChest, 9.6, 8.6);
+    dTorso = smin(dTorso, dPel, 5.4);
+    dTorso = smin(dTorso, dCh, 5.0);
+    // Soft seamless collar flowing right from chest up into head
+    float dNeck = sdRoundCone(p, uChest + vec3(0.0, 2.2, 0.2), uHead - vec3(0.0, 5.2, 0.2), 8.2, 8.6);
+    dTorso = smin(dTorso, dNeck, 5.6);
+
+    // 2. Cute cozy stylized feline head (clean smooth cheeks, gentle muzzle)
+    vec3 hp = uHeadRot * (p - uHead);
+    outHeadLocal = hp;
+    float dCranium = sdEllipsoid(hp - vec3(0.0, 0.5, 0.0), vec3(13.8, 12.0, 12.4));
+    vec3 hpm = vec3(abs(hp.x), hp.y, hp.z);
+    float dCheek = sdEllipsoid(hpm - vec3(7.0, -2.8, 2.4), vec3(6.6, 5.4, 6.6));
+    float dMuzzle = sdEllipsoid(hp - vec3(0.0, -4.2, 8.4), vec3(5.0, 3.8, 4.2));
+    float dChin = sdEllipsoid(hp - vec3(0.0, -7.0, 7.2), vec3(3.6, 2.3, 3.2));
+    float dHead = smin(dCranium, dCheek, 4.4);
+    dHead = smin(dHead, dMuzzle, 3.4);
+    dHead = smin(dHead, dChin, 2.6);
+
+    // Very subtle soft eye indent so glassy liquid-black eyes sit flush with skull
+    float sockAmt = clamp(uEyeOpen * (1.0 - uEyeHappy), 0.0, 1.0);
+    if (sockAmt > 0.05) {
+        float dSocket = sdEllipsoid(hpm - vec3(5.4, 0.6, 10.8), vec3(3.9, 3.7, 1.3 * sockAmt));
+        dHead = smax(dHead, -dSocket, 1.6);
+    }
+
+    // 3. Cute sculpted ears (Snowmei round / pointy / Scottish fold)
+    float dEar;
+    float dEarCup;
+    if (uEarStyle < 0.5) {
+        dEar = sdRoundCone(hpm, vec3(8.0, 8.2, -0.8), vec3(10.0, 14.0, -0.4), 5.2, 3.7);
+        dEarCup = sdEllipsoid(hpm - vec3(9.5, 11.7, 2.0), vec3(2.6, 2.7, 1.5));
+        dEar = smax(dEar, -dEarCup, 0.9);
+    } else if (uEarStyle < 1.5) {
+        dEar = sdRoundCone(hpm, vec3(7.6, 8.5, -0.8), vec3(10.8, 21.0, -0.4), 5.4, 1.35);
+        dEarCup = sdRoundCone(hpm, vec3(8.4, 10.0, 2.0), vec3(10.5, 18.2, 1.0), 2.5, 0.65);
+        dEar = smax(dEar, -dEarCup, 0.65);
+    } else {
+        dEar = sdEllipsoid(hpm - vec3(10.2, 9.0, 1.8), vec3(5.2, 3.5, 3.8));
+        dEarCup = 99.0;
+    }
+    dHead = smin(dEar, dHead, 2.8);
+
+    // Subtle graphic chin-to-chest separation curve (matches Cat Cursor clean minimalism!)
+    float headCrease = smoothstep(0.95, 0.08, abs(dHead - dTorso)) *
+                       smoothstep(-2.0, 5.5, hp.z) *
+                       smoothstep(3.0, -6.5, hp.y);
+    float dBody = smin(dTorso, dHead, 3.0);
+
+    // 4. Short, stubby, gently rounded kitten paws tucked right beneath the body (NO protruding knees!)
+    vec3 shFL = uChest + vec3(-5.0, -2.8, 0.8);
+    vec3 shFR = uChest + vec3( 5.0, -2.8, 0.8);
+    vec3 shBL = uPelvis + vec3(-5.4, -2.6, -0.4);
+    vec3 shBR = uPelvis + vec3( 5.4, -2.6, -0.4);
+
+    float dFL = sdRoundCone(p, shFL, uLegFL.xyz, 4.9, 3.5 + 1.2 * uLegFL.w);
+    float dFR = sdRoundCone(p, shFR, uLegFR.xyz, 4.9, 3.5 + 1.2 * uLegFR.w);
+    float dBL = sdRoundCone(p, shBL, uLegBL.xyz, 5.5, 3.6);
+    float dBR = sdRoundCone(p, shBR, uLegBR.xyz, 5.5, 3.6);
+
+    // Cute tiny forward-curved rounded toe-tip booties on grounded paws!
+    if (uLegFL.w < 0.35) {
+        float b = 1.0 - smoothstep(0.0, 0.35, uLegFL.w);
+        float dToe = sdEllipsoid(p - (uLegFL.xyz + vec3(0.0, -0.35, 1.8 * b)), vec3(3.3, 2.6, 3.5));
+        dFL = smin(dFL, dToe, 2.2);
+    }
+    if (uLegFR.w < 0.35) {
+        float b = 1.0 - smoothstep(0.0, 0.35, uLegFR.w);
+        float dToe = sdEllipsoid(p - (uLegFR.xyz + vec3(0.0, -0.35, 1.8 * b)), vec3(3.3, 2.6, 3.5));
+        dFR = smin(dFR, dToe, 2.2);
+    }
+    dBL = smin(dBL, sdEllipsoid(p - (uLegBL.xyz + vec3(0.0, -0.35, 1.5)), vec3(3.4, 2.6, 3.4)), 2.2);
+    dBR = smin(dBR, sdEllipsoid(p - (uLegBR.xyz + vec3(0.0, -0.35, 1.5)), vec3(3.4, 2.6, 3.4)), 2.2);
+
+    float dFront = min(dFL, dFR);
+    float legCrease = smoothstep(0.90, 0.08, abs(dFront - dPel)) *
+                      smoothstep(16.0, 6.0, p.y) *
+                      smoothstep(-2.0, 6.0, p.z);
+    outCrease = max(headCrease * 0.85, legCrease * 0.72);
+
+    dBody = smin(dBody, dFL, 3.0);
+    dBody = smin(dBody, dFR, 3.0);
+    dBody = smin(dBody, dBL, 3.2);
+    dBody = smin(dBody, dBR, 3.2);
+
+    // 5. Sleek graceful upward-curving plush tail
+    float dTail = 1e5;
+    float tailS = 0.0;
+    float bestTD = 1e5;
+    for (int i = 0; i < 5; i++) {
+        float s0 = float(i) / 5.0;
+        float s1 = float(i + 1) / 5.0;
+        float r0 = mix(2.8, 3.4, sin(s0 * 2.1)) * min(uTailThick, 1.04);
+        float r1 = mix(2.8, 3.4, sin(s1 * 2.1)) * min(uTailThick, 1.04);
+        vec3 ba = uTail[i + 1] - uTail[i];
+        float h = clamp(dot(p - uTail[i], ba) / max(dot(ba, ba), 1e-5), 0.0, 1.0);
+        float ds = sdRoundCone(p, uTail[i], uTail[i + 1], r0, r1);
+        if (ds < bestTD) {
+            bestTD = ds;
+            tailS = mix(s0, s1, h);
+        }
+        dTail = smin(dTail, ds, 2.2);
+    }
+
+    float matId = MAT_FUR;
+    float dMin = dBody;
+    if (dTail < dMin + 0.05) {
+        dMin = smin(dBody, dTail, 2.5);
+        if (dTail < dBody + 0.5) matId = MAT_TAIL;
+    }
+
+    // 6. Flush glossy liquid-black Mei Mei eyes (curved cleanly into the skull)
+    if (uEyeOpen > 0.14 && uEyeHappy < 0.45) {
+        float eyeR = 3.65 * uEyeScale;
+        vec3 epL = vec3(-5.4, 0.7, 9.1);
+        vec3 epR = vec3( 5.4, 0.7, 9.1);
+        float dEyeL = sdEllipsoid(hp - epL, vec3(eyeR, eyeR * clamp(uEyeOpen, 0.25, 1.0) * 0.96, eyeR * 0.72));
+        float dEyeR = sdEllipsoid(hp - epR, vec3(eyeR, eyeR * clamp(uEyeOpen, 0.25, 1.0) * 0.96, eyeR * 0.72));
+        float dEyes = min(dEyeL, dEyeR);
+        if (dEyes < dMin) {
+            dMin = dEyes;
+            matId = MAT_EYE;
+        }
+    }
+
+    // 7. Crisp petite feline nose tucked cleanly on muzzle
+    float dNose = sdEllipsoid(hp - vec3(0.0, -3.5, 12.4), vec3(2.05, 1.35, 1.25));
+    dNose = smin(dNose, sdSphere(hp - vec3(0.0, -4.15, 12.3), 0.92), 0.55);
+    if (dNose < dMin) {
+        dMin = dNose;
+        matId = MAT_NOSE;
+    }
+
+    // 8. Open mouth tongue for meow / wake-up yawn
+    if (uMouthOpen > 0.12) {
+        float dCav = sdEllipsoid(hp - vec3(0.0, -5.9, 11.4), vec3(1.8, 1.0 + 1.8 * uMouthOpen, 1.1));
+        if (dCav < dMin) {
+            dMin = dCav;
+            matId = MAT_MOUTH;
+        }
+        float dTng = sdEllipsoid(hp - vec3(0.0, -6.3 - 0.45 * uMouthOpen, 11.8), vec3(1.3, 0.7 + 0.75 * uMouthOpen, 0.85));
+        if (dTng < dMin) {
+            dMin = dTng;
+            matId = MAT_TONGUE;
+        }
+    }
+
+    // 9. Cute embossed black toe beans on raised/swatting paws!
+    if (uLegFL.w > 0.18) {
+        vec3 fwd, up, right;
+        pawBasis(uLegFL.xyz, shFL, uLegFL.w, fwd, up, right);
+        vec3 q = p - uLegFL.xyz;
+        vec3 lp = vec3(dot(q, right), dot(q, up), dot(q, fwd));
+        float rPad = 4.6;
+        float dMain = sdEllipsoid(lp - vec3(0.0, -1.0, rPad - 0.55), vec3(2.1, 1.6, 0.95));
+        float dT1 = sdEllipsoid(lp - vec3(-2.1, 0.8, rPad - 1.0), vec3(0.85, 1.15, 0.75));
+        float dT2 = sdEllipsoid(lp - vec3(-0.8, 1.8, rPad - 0.75), vec3(0.85, 1.2, 0.75));
+        float dT3 = sdEllipsoid(lp - vec3( 0.8, 1.8, rPad - 0.75), vec3(0.85, 1.2, 0.75));
+        float dT4 = sdEllipsoid(lp - vec3( 2.1, 0.8, rPad - 1.0), vec3(0.85, 1.15, 0.75));
+        float dBeans = min(dMain, min(min(dT1, dT2), min(dT3, dT4)));
+        if (dBeans < dMin) {
+            dMin = dBeans;
+            matId = MAT_BEAN;
+        }
+    }
+    if (uLegFR.w > 0.18) {
+        vec3 fwd, up, right;
+        pawBasis(uLegFR.xyz, shFR, uLegFR.w, fwd, up, right);
+        vec3 q = p - uLegFR.xyz;
+        vec3 lp = vec3(dot(q, right), dot(q, up), dot(q, fwd));
+        float rPad = 4.6;
+        float dMain = sdEllipsoid(lp - vec3(0.0, -1.0, rPad - 0.55), vec3(2.1, 1.6, 0.95));
+        float dT1 = sdEllipsoid(lp - vec3(-2.1, 0.8, rPad - 1.0), vec3(0.85, 1.15, 0.75));
+        float dT2 = sdEllipsoid(lp - vec3(-0.8, 1.8, rPad - 0.75), vec3(0.85, 1.2, 0.75));
+        float dT3 = sdEllipsoid(lp - vec3( 0.8, 1.8, rPad - 0.75), vec3(0.85, 1.2, 0.75));
+        float dT4 = sdEllipsoid(lp - vec3( 2.1, 0.8, rPad - 1.0), vec3(0.85, 1.15, 0.75));
+        float dBeans = min(dMain, min(min(dT1, dT2), min(dT3, dT4)));
+        if (dBeans < dMin) {
+            dMin = dBeans;
+            matId = MAT_BEAN;
+        }
+    }
+
+    return vec3(dMin, matId, tailS);
+}
+
+// Convenience wrapper for normals/AO
+float mapDist(vec3 wp) {
+    vec3 a, b;
+    float c;
+    return mapScene(wp, a, b, c).x;
+}
+
+vec3 calcNormal(vec3 wp) {
+    const float e = 0.22;
+    vec2 h = vec2(e, -e);
+    return normalize(
+        h.xyy * mapDist(wp + h.xyy) +
+        h.yyx * mapDist(wp + h.yyx) +
+        h.yxy * mapDist(wp + h.yxy) +
+        h.xxx * mapDist(wp + h.xxx)
+    );
+}
+
+// Real 5-tap SDF ambient occlusion for unmistakable depth in every crease!
+float calcAO(vec3 wp, vec3 n) {
+    float occ = 0.0;
+    float sca = 1.0;
+    for (int i = 1; i <= 5; i++) {
+        float h = 1.6 * float(i);
+        float d = mapDist(wp + h * n);
+        occ += (h - d) * sca;
+        sca *= 0.68;
+    }
+    return clamp(1.0 - 0.065 * occ, 0.36, 1.0);
+}
+
+// 3D surface rosette pattern (bold 4-spot snow-leopard clusters welded to object-space body!)
+float rosette3D(vec3 bp, vec3 center, float rad) {
+    vec3 q = bp - center;
+    float d = length(q);
+    if (d > rad * 1.9) return 0.0;
+    float dots = 0.0;
+    dots += smoothstep(rad * 0.48, rad * 0.24, length(q - vec3( 0.0,  0.56 * rad,  0.34 * rad)));
+    dots += smoothstep(rad * 0.46, rad * 0.22, length(q - vec3( 0.54 * rad, -0.18 * rad,  0.28 * rad)));
+    dots += smoothstep(rad * 0.48, rad * 0.24, length(q - vec3(-0.46 * rad, -0.34 * rad, -0.26 * rad)));
+    dots += smoothstep(rad * 0.44, rad * 0.22, length(q - vec3( 0.14 * rad,  0.12 * rad, -0.56 * rad)));
+    dots += 0.30 * smoothstep(rad * 0.62, rad * 0.12, d);
+    return clamp(dots, 0.0, 1.0);
+}
+
+// Evaluate 100% bone-local 3D surface albedo (ZERO sliding, ZERO fading!)
+vec3 getFurAlbedo(vec3 bp, vec3 hp, float matId, float tailS) {
+    vec3 col = uFurColor;
+
+    if (matId == MAT_TAIL) {
+        if (uHasTailRings > 0.5) {
+            if (tailS > 0.78) return uTailTip;
+            if (tailS > 0.62 && tailS < 0.70) return mix(uFurColor, uTailTip, 0.72);
+        } else if (tailS > 0.80) {
+            return uTailTip;
+        }
+        if (uHasRosettes > 0.5 && tailS > 0.22 && tailS < 0.54) {
+            float spot = smoothstep(0.24, 0.12, abs(fract(tailS * 4.2) - 0.5)) *
+                         smoothstep(0.55, 0.18, abs(bp.x - uPelvis.x) * 0.08);
+            col = mix(col, uMarkColor, spot * 0.45);
+        }
+        return col;
+    }
+
+    // Back-of-head & rounded ear smoky charcoal outer rims + pink inner cups!
+    vec3 hpm = vec3(abs(hp.x), hp.y, hp.z);
+    if (uEarStyle < 0.5) {
+        float earMask = smoothstep(5.6, 3.4, length(hpm - vec3(9.5, 12.6, -0.5)));
+        float earRim = earMask * smoothstep(0.4, 3.0, hpm.y - 10.6) * smoothstep(1.2, -1.2, hp.z);
+        col = mix(col, uEarOuter, earRim * 0.72);
+        float earIn = smoothstep(3.4, 1.9, length(hpm - vec3(9.5, 11.7, 1.6))) * smoothstep(-0.2, 1.3, hp.z);
+        col = mix(col, uEarInner, earIn * 0.86);
+    } else if (uEarStyle < 1.5) {
+        float earMask = smoothstep(9.5, 13.0, hp.y) * smoothstep(5.4, 10.5, abs(hp.x));
+        col = mix(col, uEarOuter, earMask * 0.90);
+        float earIn = smoothstep(4.2, 2.2, length(hpm - vec3(10.5, 14.2, 1.6))) * smoothstep(-0.5, 1.4, hp.z);
+        col = mix(col, uEarInner, earIn * 0.85);
+    }
+
+    // 1. Snowmei forehead speckles (delicate soft clusters)
+    if (uHasSpeckles > 0.5 && hp.z > 3.2 && hp.y > 4.0 && abs(hp.x) < 6.0) {
+        float s1 = smoothstep(0.90, 0.38, length((hp.xy - vec2( 0.0, 9.0)) * vec2(1.2, 0.85)));
+        float s2 = smoothstep(0.86, 0.36, length((hpm.xy - vec2( 2.2, 8.2)) * vec2(1.2, 0.85)));
+        float s3 = smoothstep(0.82, 0.34, length((hpm.xy - vec2( 4.0, 7.0)) * vec2(1.2, 0.85)));
+        float s4 = smoothstep(0.82, 0.34, length((hpm.xy - vec2( 1.4, 6.2)) * vec2(1.2, 0.85)));
+        float s5 = smoothstep(0.78, 0.32, length((hpm.xy - vec2( 3.5, 5.0)) * vec2(1.2, 0.85)));
+        float s6 = smoothstep(0.78, 0.32, length((hp.xy - vec2( 0.0, 4.9)) * vec2(1.2, 0.85)));
+        float s7 = smoothstep(0.76, 0.32, length((hpm.xy - vec2( 2.0, 10.4)) * vec2(1.2, 0.85)));
+        float s8 = smoothstep(0.76, 0.32, length((hp.xy - vec2( 0.0, 10.8)) * vec2(1.2, 0.85)));
+        float dotMask = max(max(max(s1, s2), max(s3, s4)), max(max(s5, s6), max(s7, s8)));
+        col = mix(col, uMarkColor, dotMask * 0.68);
+    }
+
+    // 2. Soft smoky nose bridge gradient
+    if (uHasBridge > 0.5 && hp.z > 7.8) {
+        float br = smoothstep(4.0, 0.5, abs(hp.x)) * smoothstep(-4.4, 0.4, hp.y) * smoothstep(5.6, 1.6, hp.y);
+        col = mix(col, uMarkColor, br * 0.24);
+    }
+
+    // 3. Three crisp cheek stripes
+    if (uHasCheeks > 0.5 && hpm.x > 8.0 && hp.z > 1.2 && hp.y > -6.6 && hp.y < 3.4) {
+        for (int k = 0; k < 3; k++) {
+            float cy = 0.7 - float(k) * 2.35;
+            float cx = 11.4 + float(k) * 0.35;
+            float cz = 8.4 - float(k) * 0.7;
+            float sd = length((hpm - vec3(cx, cy, cz)) * vec3(0.45, 1.15, 0.52));
+            col = mix(col, uMarkColor, smoothstep(1.18, 0.60, sd) * 0.84);
+        }
+    }
+
+    // 4. Deadpan little feline mouth line (head-local 3D!)
+    if (uMouthOpen <= 0.12 && hp.z > 9.8 && abs(hp.x) < 4.0 && hp.y < -3.9 && hp.y > -8.6) {
+        float stem = smoothstep(0.45, 0.20, abs(hp.x)) * smoothstep(-6.4, -6.0, hp.y) * smoothstep(-4.2, -4.6, hp.y);
+        float smileY = -6.2 - 0.50 * sin(clamp(abs(hp.x) / 2.9, 0.0, 1.0) * 3.14159);
+        float smile = smoothstep(0.44, 0.19, abs(hp.y - smileY)) * smoothstep(3.1, 2.5, abs(hp.x));
+        col = mix(col, uNoseColor, max(stem, smile) * 0.94);
+    }
+
+    // 5. Closed / happy / dizzy eye arcs painted right on the 3D skull!
+    if (uEyeHappy > 0.45 || uEyeOpen <= 0.14 || uEyeDizzy > 0.25) {
+        vec2 eq = vec2(hpm.x - 5.9, hp.y - 1.5);
+        if (hp.z > 6.8 && length(eq) < 4.6) {
+            if (uEyeDizzy > 0.25) {
+                float r = length(eq);
+                float a = atan(eq.y, eq.x) + uTime * 7.0 * (hp.x < 0.0 ? -1.0 : 1.0);
+                float spiral = abs(sin(r * 2.2 - a));
+                float line = smoothstep(0.55, 0.20, spiral) * smoothstep(3.9, 3.0, r);
+                col = mix(col, vec3(0.06), line);
+            } else if (uEyeHappy > 0.45) {
+                float arcY = 0.5 + 2.0 * cos(clamp(eq.x / 3.2, -1.0, 1.0) * 1.45);
+                float m = smoothstep(0.62, 0.26, abs(eq.y - arcY + 0.9)) * smoothstep(3.3, 2.6, abs(eq.x));
+                col = mix(col, vec3(0.07), m);
+            } else {
+                float arcY = -0.2 - 1.3 * cos(clamp(eq.x / 3.2, -1.0, 1.0) * 1.35);
+                float m = smoothstep(0.58, 0.24, abs(eq.y - arcY + 0.5)) * smoothstep(3.2, 2.5, abs(eq.x));
+                col = mix(col, vec3(0.07), m);
+            }
+        }
+    }
+
+    // 6. Clean sparse snow-leopard rosettes welded rigidly to torso (no noisy clutter!)
+    if (uHasRosettes > 0.5) {
+        float r = 0.0;
+        r = max(r, rosette3D(bp, uPelvis + vec3(-11.2,  1.6,  1.5), 4.4));
+        r = max(r, rosette3D(bp, uPelvis + vec3( 11.2,  1.6,  1.5), 4.4));
+        r = max(r, rosette3D(bp, uPelvis + vec3(  0.0,  5.2, -11.4), 4.8));
+        r = max(r, rosette3D(bp, uChest  + vec3(-10.0,  1.0, -1.8), 3.8));
+        r = max(r, rosette3D(bp, uChest  + vec3( 10.0,  1.0, -1.8), 3.8));
+        // Back-of-head rosette (kept low so it never peeks over crown during slap pitch)
+        r = max(r, 0.85 * rosette3D(hp, vec3(0.0, 0.2, -13.4), 4.0));
+        col = mix(col, uMarkColor, r * 0.72);
+    }
+
+    return col;
+}
+
+void main() {
+    // Frame compact Snowmei cleanly in elevated studio collectible view matching Cat Cursor
+    vec2 p2 = (vUv * 2.0 - 1.0) * vec2(uRes.x / max(uRes.y, 1.0), 1.0);
+    float elev = 0.30; // ~17° friendly low-elevated view showing cute stubby rounded paws!
+    float ce = cos(elev), se = sin(elev);
+    float cy = cos(uYaw), sy = sin(uYaw);
+
+    vec3 target = vec3(0.0, 21.5, 0.0);
+    float camDist = 172.0 / max(uScale, 0.3);
+    vec3 ro = target + vec3(-sy * ce, se, cy * ce) * camDist;
+    vec3 fwd = normalize(target - ro);
+    vec3 right = normalize(cross(fwd, vec3(0.0, 1.0, 0.0)));
+    vec3 up = normalize(cross(right, fwd));
+
+    vec3 rd = normalize(fwd * 2.55 + right * p2.x + up * p2.y);
+
+    // Raymarch against true 3D SDF
+    float t = max(0.0, camDist - 110.0);
+    float tMax = camDist + 105.0;
+    float minD = 1e5;
+    float hitT = -1.0;
+    float hitMat = 0.0;
+    float hitTailS = 0.0;
+    float hitCrease = 0.0;
+    vec3 hitBP = vec3(0.0), hitHP = vec3(0.0);
+
+    for (int i = 0; i < 68; i++) {
+        vec3 wp = ro + rd * t;
+        vec3 bp, hp;
+        float cr;
+        vec3 res = mapScene(wp, bp, hp, cr);
+        float d = res.x;
+        if (d < minD) minD = d;
+        if (d < 0.14) {
+            hitT = t;
+            hitMat = res.y;
+            hitTailS = res.z;
+            hitBP = bp;
+            hitHP = hp;
+            hitCrease = cr;
+            break;
+        }
+        t += max(d * 0.88, 0.22);
+        if (t > tMax) break;
+    }
+
+    // Soft studio ground contact shadow plane at y = 0
+    float gAlpha = 0.0;
+    if (rd.y < -0.01) {
+        float tg = -ro.y / rd.y;
+        if (tg > 0.0 && (hitT < 0.0 || tg < hitT)) {
+            vec3 gp = ro + rd * tg;
+            float sh = smoothstep(24.0, 5.0, length((gp.xz - uRootPos.xz) * vec2(1.0, 1.0)));
+            gAlpha = sh * 0.22;
+        }
+    }
+
+    if (hitT < 0.0) {
+        // Pure crisp die-cut warm-white vinyl sticker outline from exact SDF distance!
+        if (uSticker > 0.5 && minD < 3.6) {
+            float edge = smoothstep(2.65, 1.95, minD);
+            float halo = smoothstep(3.6, 2.35, minD) * 0.14;
+            if (edge > 0.02) {
+                fragColor = vec4(uStickerCol, max(edge, gAlpha));
+            } else {
+                fragColor = vec4(vec3(0.08, 0.09, 0.12), max(halo, gAlpha));
+            }
+            return;
+        }
+        fragColor = vec4(0.0, 0.0, 0.0, gAlpha);
+        return;
+    }
+
+    vec3 wp = ro + rd * hitT;
+    vec3 n = calcNormal(wp);
+    vec3 viewDir = -rd;
+    float ao = calcAO(wp, n);
+
+    // Base albedo by real 3D material
+    vec3 albedo = uFurColor;
+    float rough = 0.62;
+    float specPow = 24.0;
+    float specAmt = 0.10;
+
+    if (hitMat == MAT_EYE) {
+        // Deep glossy liquid-black/espresso Mei Mei eye with subtle depth iris gradient
+        vec3 ep = (hitHP.x < 0.0) ? vec3(-5.4, 0.7, 9.1) : vec3(5.4, 0.7, 9.1);
+        vec3 en = normalize(hitHP - ep);
+        float iris = smoothstep(0.95, 0.35, length(en.xy - uEyeLook * 0.18));
+        albedo = mix(uEyeOuter, uEyeInner, iris * 0.52);
+        if (uHasPupil > 0.5) {
+            float pup = smoothstep(0.56, 0.44, length(en.xy - uEyeLook * 0.18));
+            albedo = mix(albedo, vec3(0.02), pup);
+        }
+        rough = 0.06;
+        specPow = 96.0;
+        specAmt = 1.05;
+    } else if (hitMat == MAT_NOSE) {
+        albedo = uNoseColor;
+        rough = 0.40;
+        specPow = 36.0;
+        specAmt = 0.24;
+    } else if (hitMat == MAT_BEAN) {
+        // Chunky glossy black toe beans!
+        albedo = uPadColor;
+        rough = 0.18;
+        specPow = 64.0;
+        specAmt = 0.62;
+    } else if (hitMat == MAT_MOUTH) {
+        albedo = vec3(0.14, 0.06, 0.07);
+        rough = 0.7;
+    } else if (hitMat == MAT_TONGUE) {
+        albedo = uTongueCol;
+        rough = 0.45;
+    } else {
+        albedo = getFurAlbedo(hitBP, hitHP, hitMat, hitTailS);
+    }
+
+    vec3 col;
+    if (uLit < 0.5) {
+        col = albedo * mix(0.90, 1.0, ao);
+    } else {
+        // Clean, soft, velvety Cat-Cursor studio lighting (minimal clutter, bright & sleek!)
+        vec3 keyDir  = normalize(vec3(-0.38, 0.80, 0.48));
+        vec3 fillDir = normalize(vec3( 0.65, 0.32, 0.48));
+        vec3 rimDir  = normalize(vec3( 0.05, 0.45, -0.88));
+
+        float diffKey  = clamp(dot(n, keyDir) * 0.5 + 0.5, 0.0, 1.0);
+        float diffFill = max(dot(n, fillDir), 0.0);
+        float fresnel  = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
+        float rim      = fresnel * max(dot(n, rimDir) * 0.5 + 0.5, 0.35);
+
+        vec3 halfKey = normalize(keyDir + viewDir);
+        float spec = pow(max(dot(n, halfKey), 0.0), specPow) * specAmt;
+
+        float softAO = mix(0.91, 1.0, ao);
+        vec3 tintShadow = mix(uFurShade, vec3(1.0), 0.58);
+        col = albedo * mix(tintShadow, vec3(1.0), 0.66 + 0.34 * diffKey) * softAO;
+        col += albedo * diffFill * 0.06;
+        col += vec3(0.98, 0.99, 1.0) * rim * (hitMat == MAT_FUR || hitMat == MAT_TAIL ? 0.12 : 0.24);
+        col += vec3(1.0) * spec * (hitMat == MAT_EYE || hitMat == MAT_BEAN ? 1.0 : 0.14);
+
+        // Razor-subtle graphic chin/cheek & front-leg separation line matching Cat Cursor!
+        if (hitMat == MAT_FUR && hitCrease > 0.01) {
+            float luma = dot(uFurColor, vec3(0.333));
+            vec3 lineCol = luma < 0.25 ? vec3(0.46, 0.48, 0.53) : vec3(0.56, 0.58, 0.63);
+            col = mix(col, lineCol, hitCrease * (luma < 0.25 ? 0.62 : 0.20));
+        }
+
+        if (hitMat == MAT_EYE) {
+            vec3 ep = (hitHP.x < 0.0) ? vec3(-5.4, 0.7, 9.1) : vec3(5.4, 0.7, 9.1);
+            vec3 en = normalize(hitHP - ep);
+            float glint = smoothstep(0.28, 0.16, length(en.xy - vec2(-0.30, 0.32) - uEyeLook * 0.10));
+            col = mix(col, vec3(1.0), glint * 0.96);
+        }
+    }
+
+    // Subtle tone-curve & crisp alpha output
+    col = clamp(col, 0.0, 1.0);
+    fragColor = vec4(col, 1.0);
+}
+"""
+
+# Fix unused var syntax in GLSL ES 3.00 (no `_ = shade;`)
+FRAG_SHADER = FRAG_SHADER.replace("        _ = shade; _ = rough;\n", "")
+
+# ---------------------------------------------------------------------------
+# Minimal ctypes EGL + GLESv2 bindings (zero external Python deps!)
+# ---------------------------------------------------------------------------
+
+EGL_DEFAULT_DISPLAY = None
+EGL_NO_CONTEXT = None
+EGL_NO_SURFACE = None
+EGL_OPENGL_ES_API = 0x30A0
+EGL_SURFACE_TYPE = 0x3033
+EGL_PBUFFER_BIT = 0x0001
+EGL_RENDERABLE_TYPE = 0x3040
+EGL_OPENGL_ES3_BIT = 0x0040
+EGL_RED_SIZE = 0x3024
+EGL_GREEN_SIZE = 0x3023
+EGL_BLUE_SIZE = 0x3022
+EGL_ALPHA_SIZE = 0x3021
+EGL_WIDTH = 0x3057
+EGL_HEIGHT = 0x3056
+EGL_CONTEXT_CLIENT_VERSION = 0x3098
+EGL_NONE = 0x3038
+
+GL_VERTEX_SHADER = 0x8B31
+GL_FRAGMENT_SHADER = 0x8B30
+GL_COMPILE_STATUS = 0x8B81
+GL_LINK_STATUS = 0x8B82
+GL_COLOR_BUFFER_BIT = 0x00004000
+GL_TRIANGLES = 0x0004
+GL_RGBA = 0x1908
+GL_UNSIGNED_BYTE = 0x1401
+
+
+def _build_tail_6(pose: rig.Pose, coat: dict[str, Any]) -> list[tuple[float, float, float]]:
+    raw = rig._compute_tail(pose, coat)
+    # Sample 6 evenly spaced control points from the 13-point spline
+    idxs = [0, 2, 5, 7, 10, 12]
+    return [(raw[i][0], raw[i][1], raw[i][2]) for i in idxs]
+
+
+def _mat3_head_inv(yaw: float, pitch: float, roll: float) -> list[float]:
+    """Column-major 3x3 inverse rotation matching rig._rot_pt (pitch X, roll Z, yaw Y)."""
+    # Build basis columns by transforming unit vectors through forward rot, then transpose!
+    cols = []
+    for v in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)):
+        cols.append(rig._rot_pt(v[0], v[1], v[2], yaw, pitch, roll))
+    # Inverse of orthonormal rotation is its transpose; GLSL expects column-major!
+    # Row r of R^T is col r of R:
+    return [
+        cols[0][0], cols[1][0], cols[2][0],
+        cols[0][1], cols[1][1], cols[2][1],
+        cols[0][2], cols[1][2], cols[2][2],
+    ]
+
+
+class SnowmeiGL3DRenderer:
+    """Headless NVIDIA EGL + GLESv2 3D SDF raymarcher producing crisp premultiplied/straight RGBA frames."""
+
+    def __init__(self, width: int = 256, height: int = 256) -> None:
+        self.width = width
+        self.height = height
+        self._egl = ctypes.CDLL("libEGL.so.1")
+        self._gl = ctypes.CDLL("libGLESv2.so.2")
+        self._setup_egl()
+        self._setup_gl()
+        self._buf = (ctypes.c_ubyte * (width * height * 4))()
+
+    def _setup_egl(self) -> None:
+        egl = self._egl
+        egl.eglGetDisplay.restype = ctypes.c_void_p
+        egl.eglGetDisplay.argtypes = [ctypes.c_void_p]
+        egl.eglInitialize.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+        egl.eglBindAPI.argtypes = [ctypes.c_uint]
+        egl.eglChooseConfig.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_void_p), ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+        egl.eglCreatePbufferSurface.restype = ctypes.c_void_p
+        egl.eglCreatePbufferSurface.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+        egl.eglCreateContext.restype = ctypes.c_void_p
+        egl.eglCreateContext.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
+        egl.eglMakeCurrent.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+
+        self._dpy = egl.eglGetDisplay(EGL_DEFAULT_DISPLAY)
+        maj, mn = ctypes.c_int(), ctypes.c_int()
+        if not egl.eglInitialize(self._dpy, ctypes.byref(maj), ctypes.byref(mn)):
+            raise RuntimeError("EGL init failed")
+        egl.eglBindAPI(EGL_OPENGL_ES_API)
+
+        cfg_attr = (ctypes.c_int * 13)(
+            EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+            EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
+            EGL_RED_SIZE, 8,
+            EGL_GREEN_SIZE, 8,
+            EGL_BLUE_SIZE, 8,
+            EGL_ALPHA_SIZE, 8,
+            EGL_NONE,
+        )
+        cfg = ctypes.c_void_p()
+        num = ctypes.c_int()
+        if not egl.eglChooseConfig(self._dpy, cfg_attr, ctypes.byref(cfg), 1, ctypes.byref(num)) or num.value == 0:
+            raise RuntimeError("EGL chooseConfig failed")
+
+        pbuf_attr = (ctypes.c_int * 5)(EGL_WIDTH, self.width, EGL_HEIGHT, self.height, EGL_NONE)
+        self._surf = egl.eglCreatePbufferSurface(self._dpy, cfg, pbuf_attr)
+        ctx_attr = (ctypes.c_int * 3)(EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE)
+        self._ctx = egl.eglCreateContext(self._dpy, cfg, EGL_NO_CONTEXT, ctx_attr)
+        if not self._surf or not self._ctx:
+            raise RuntimeError("EGL surface/context creation failed")
+        if not egl.eglMakeCurrent(self._dpy, self._surf, self._surf, self._ctx):
+            raise RuntimeError("EGL makeCurrent failed")
+
+    def _compile(self, kind: int, src: str) -> int:
+        gl = self._gl
+        sh = gl.glCreateShader(kind)
+        b = src.encode("utf-8")
+        c_ptr = ctypes.c_char_p(b)
+        gl.glShaderSource(sh, 1, ctypes.byref(c_ptr), None)
+        gl.glCompileShader(sh)
+        ok = ctypes.c_int()
+        gl.glGetShaderiv(sh, GL_COMPILE_STATUS, ctypes.byref(ok))
+        if not ok.value:
+            log = ctypes.create_string_buffer(4096)
+            gl.glGetShaderInfoLog(sh, 4096, None, log)
+            raise RuntimeError(f"Shader compile error:\n{log.value.decode('utf-8', 'replace')}")
+        return sh
+
+    def _setup_gl(self) -> None:
+        gl = self._gl
+        gl.glCreateShader.restype = ctypes.c_uint
+        gl.glCreateShader.argtypes = [ctypes.c_uint]
+        gl.glShaderSource.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_char_p), ctypes.c_void_p]
+        gl.glCompileShader.argtypes = [ctypes.c_uint]
+        gl.glGetShaderiv.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_int)]
+        gl.glGetShaderInfoLog.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.c_void_p, ctypes.c_char_p]
+        gl.glCreateProgram.restype = ctypes.c_uint
+        gl.glAttachShader.argtypes = [ctypes.c_uint, ctypes.c_uint]
+        gl.glLinkProgram.argtypes = [ctypes.c_uint]
+        gl.glGetProgramiv.argtypes = [ctypes.c_uint, ctypes.c_uint, ctypes.POINTER(ctypes.c_int)]
+        gl.glGetProgramInfoLog.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.c_void_p, ctypes.c_char_p]
+        gl.glUseProgram.argtypes = [ctypes.c_uint]
+        gl.glGetUniformLocation.restype = ctypes.c_int
+        gl.glGetUniformLocation.argtypes = [ctypes.c_uint, ctypes.c_char_p]
+        gl.glUniform1f.argtypes = [ctypes.c_int, ctypes.c_float]
+        gl.glUniform2f.argtypes = [ctypes.c_int, ctypes.c_float, ctypes.c_float]
+        gl.glUniform3f.argtypes = [ctypes.c_int, ctypes.c_float, ctypes.c_float, ctypes.c_float]
+        gl.glUniform4f.argtypes = [ctypes.c_int, ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float]
+        gl.glUniform3fv.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_float)]
+        gl.glUniformMatrix3fv.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_ubyte, ctypes.POINTER(ctypes.c_float)]
+        gl.glGenVertexArrays.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_uint)]
+        gl.glBindVertexArray.argtypes = [ctypes.c_uint]
+        gl.glViewport.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+        gl.glClearColor.argtypes = [ctypes.c_float, ctypes.c_float, ctypes.c_float, ctypes.c_float]
+        gl.glClear.argtypes = [ctypes.c_uint]
+        gl.glDrawArrays.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.c_int]
+        gl.glReadPixels.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint, ctypes.c_void_p]
+
+        vs = self._compile(GL_VERTEX_SHADER, VERT_SHADER)
+        fs = self._compile(GL_FRAGMENT_SHADER, FRAG_SHADER)
+        prog = gl.glCreateProgram()
+        gl.glAttachShader(prog, vs)
+        gl.glAttachShader(prog, fs)
+        gl.glLinkProgram(prog)
+        ok = ctypes.c_int()
+        gl.glGetProgramiv(prog, GL_LINK_STATUS, ctypes.byref(ok))
+        if not ok.value:
+            log = ctypes.create_string_buffer(4096)
+            gl.glGetProgramInfoLog(prog, 4096, None, log)
+            raise RuntimeError(f"Program link error:\n{log.value.decode('utf-8', 'replace')}")
+        self._prog = prog
+        gl.glUseProgram(prog)
+        vao = ctypes.c_uint()
+        gl.glGenVertexArrays(1, ctypes.byref(vao))
+        gl.glBindVertexArray(vao)
+        self._locs: dict[str, int] = {}
+
+    def _u(self, name: str) -> int:
+        loc = self._locs.get(name)
+        if loc is None:
+            loc = self._gl.glGetUniformLocation(self._prog, name.encode("utf-8"))
+            self._locs[name] = loc
+        return loc
+
+    def render_rgba(
+        self,
+        pose: rig.Pose,
+        yaw: float = 0.0,
+        coat_id: str = "snowmei",
+        mode: str = "lit",
+        sticker: bool = True,
+        frame_scale: float = 1.0,
+        time_s: float = 0.0,
+    ) -> np.ndarray:
+        """Render posed Snowmei via RTX 3050 GLSL raymarcher, returning HxWx4 uint8 RGBA (top-down)."""
+        gl = self._gl
+        coat = rig.COAT_BY_ID.get(coat_id, rig.COATS[0])
+
+        self._egl.eglMakeCurrent(self._dpy, self._surf, self._surf, self._ctx)
+        gl.glViewport(0, 0, self.width, self.height)
+        gl.glUseProgram(self._prog)
+        gl.glClearColor(0.0, 0.0, 0.0, 0.0)
+        gl.glClear(GL_COLOR_BUFFER_BIT)
+
+        gl.glUniform2f(self._u("uRes"), float(self.width), float(self.height))
+        gl.glUniform1f(self._u("uScale"), float(frame_scale))
+        gl.glUniform1f(self._u("uYaw"), float(yaw))
+        gl.glUniform1f(self._u("uLit"), 1.0 if mode != "flat" else 0.0)
+        gl.glUniform1f(self._u("uSticker"), 1.0 if sticker else 0.0)
+        es = {"round": 0.0, "pointy": 1.0, "fold": 2.0}.get(coat["earStyle"], 0.0)
+        gl.glUniform1f(self._u("uEarStyle"), es)
+
+        for uname, key in (
+            ("uFurColor", "fur"),
+            ("uFurShade", "furShade"),
+            ("uEarOuter", "earOuter"),
+            ("uEarInner", "earInner"),
+            ("uMarkColor", "rim"),
+            ("uEyeOuter", "eyeOuter"),
+            ("uEyeInner", "eyeInner"),
+            ("uNoseColor", "nose"),
+            ("uPadColor", "pad"),
+            ("uTailTip", "tailTip"),
+            ("uStickerCol", "sticker"),
+            ("uTongueCol", "tongue"),
+        ):
+            rgb = rig.hex_rgb(coat[key])
+            gl.glUniform3f(self._u(uname), rgb[0], rgb[1], rgb[2])
+
+        gl.glUniform1f(self._u("uHasSpeckles"), 1.0 if coat.get("speckles") else 0.0)
+        gl.glUniform1f(self._u("uHasRosettes"), 1.0 if coat.get("rosettes") else 0.0)
+        gl.glUniform1f(self._u("uHasCheeks"), 1.0 if coat.get("cheekStripes") else 0.0)
+        gl.glUniform1f(self._u("uHasTailRings"), 1.0 if coat.get("tailRings") else 0.0)
+        gl.glUniform1f(self._u("uHasBridge"), 1.0 if coat.get("noseBridge") else 0.0)
+        gl.glUniform1f(self._u("uHasPupil"), 1.0 if coat.get("pupil") else 0.0)
+        gl.glUniform1f(self._u("uEyeScale"), float(coat.get("eyeScale", 1.0)))
+        gl.glUniform1f(self._u("uTailThick"), float(coat.get("tailThick", 1.0)))
+
+        gl.glUniform3f(self._u("uPelvis"), pose.pelvis[0], pose.pelvis[1], pose.pelvis[2])
+        gl.glUniform3f(self._u("uChest"), pose.chest[0], pose.chest[1], pose.chest[2])
+        gl.glUniform3f(self._u("uHead"), pose.head[0], pose.head[1], pose.head[2])
+
+        hm = (ctypes.c_float * 9)(*_mat3_head_inv(pose.head_yaw, pose.head_pitch, pose.head_roll))
+        gl.glUniformMatrix3fv(self._u("uHeadRot"), 1, 0, hm)
+        gl.glUniform3f(self._u("uRootPos"), pose.root_x, pose.root_y, pose.root_z)
+        rm = (ctypes.c_float * 9)(*_mat3_head_inv(pose.root_yaw, pose.root_pitch, pose.root_roll))
+        gl.glUniformMatrix3fv(self._u("uRootRotInv"), 1, 0, rm)
+        gl.glUniform1f(self._u("uRootSquash"), float(pose.root_squash))
+
+        for uname, leg in (
+            ("uLegFL", pose.leg_fl),
+            ("uLegFR", pose.leg_fr),
+            ("uLegBL", pose.leg_bl),
+            ("uLegBR", pose.leg_br),
+        ):
+            gl.glUniform4f(self._u(uname), leg[0], leg[1], leg[2], leg[3])
+
+        t6 = _build_tail_6(pose, coat)
+        flat_t = (ctypes.c_float * 18)(*[v for pt in t6 for v in pt])
+        gl.glUniform3fv(self._u("uTail"), 6, flat_t)
+
+        gl.glUniform1f(self._u("uEyeOpen"), float(pose.eye_open))
+        gl.glUniform1f(self._u("uEyeHappy"), float(pose.eye_happy))
+        gl.glUniform1f(self._u("uEyeDizzy"), float(pose.eye_dizzy))
+        gl.glUniform2f(self._u("uEyeLook"), float(pose.eye_look_x), float(pose.eye_look_y))
+        gl.glUniform1f(self._u("uMouthOpen"), float(pose.mouth_open))
+        gl.glUniform1f(self._u("uTime"), float(time_s))
+
+        gl.glDrawArrays(GL_TRIANGLES, 0, 3)
+        gl.glReadPixels(0, 0, self.width, self.height, GL_RGBA, GL_UNSIGNED_BYTE, self._buf)
+
+        arr = np.frombuffer(self._buf, dtype=np.uint8).reshape((self.height, self.width, 4))
+        return np.flipud(arr).copy()
+
+    def render_bgra_premul(
+        self,
+        pose: rig.Pose,
+        yaw: float = 0.0,
+        coat_id: str = "snowmei",
+        mode: str = "lit",
+        sticker: bool = True,
+        frame_scale: float = 1.0,
+        time_s: float = 0.0,
+    ) -> np.ndarray:
+        """Return contiguous HxWx4 uint8 premultiplied BGRA ready for Cairo FORMAT_ARGB32."""
+        rgba = self.render_rgba(pose, yaw, coat_id, mode, sticker, frame_scale, time_s)
+        out = np.empty_like(rgba)
+        a = rgba[:, :, 3:4].astype(np.uint16)
+        out[:, :, 0] = ((rgba[:, :, 2].astype(np.uint16) * a[:, :, 0]) // 255).astype(np.uint8)
+        out[:, :, 1] = ((rgba[:, :, 1].astype(np.uint16) * a[:, :, 0]) // 255).astype(np.uint8)
+        out[:, :, 2] = ((rgba[:, :, 0].astype(np.uint16) * a[:, :, 0]) // 255).astype(np.uint8)
+        out[:, :, 3] = rgba[:, :, 3]
+        return out
+
+    def close(self) -> None:
+        try:
+            self._egl.eglMakeCurrent(self._dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT)
+            self._egl.eglDestroyContext(self._dpy, self._ctx)
+            self._egl.eglDestroySurface(self._dpy, self._surf)
+            self._egl.eglTerminate(self._dpy)
+        except Exception:
+            pass

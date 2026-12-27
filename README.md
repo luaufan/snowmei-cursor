@@ -1,51 +1,91 @@
 # Snowmei Cursor
 
-Full interactive recreation of Cat Cursor (`playground`, `#sheet` sprite sheet inspector, `1:1` square post mode, and `#showcase` landing page) starring **Snowmei** (the snow leopard Mei Mei), plus a **real native Linux `fht-compositor` Wayland click-through overlay** and generated **Snowmei XCursor theme**.
+Native Linux Wayland (`fht-compositor`) animated desktop cursor starring **Snowmei** the snow leopard. Renders a compact, sticker-outlined 3D figurine in real time via a GPU SDF raymarcher (EGL / GLES 3.0), follows the cursor with click-through Wayland layer-shell compositing, reacts to global clicks, drags, scroll direction, shakes, and idle time, and includes a GTK4 control panel plus an optional companion web playground.
 
-## Project Layout
+![Snowmei 15-pose QA sheet](verification/snowmei_simple_qa.png)
 
-- `index.html`, `styles.css`, `rig.js`, `audio.js`, `app.js` — Zero-dependency interactive web app with procedural 3D-projected Snowmei rig (`lit` figurine + `flat` toon modes, die-cut white sticker outline, 16 animations, 7 coat presets, Web Audio synth, `#sheet` inspector & PNG/JSON export, 1:1 square post mode, and `#showcase`).
-- `assets/` — Real Baku / Blender 5.3 Cycles renders (`snow_leopard_hero.png`, `snow_leopard_turnaround.png`), transparent RGBA cutouts, sticker-outlined sprites, and `snowmei_pointer.png`.
-- `desktop/snowmei_overlay.py` — Native GTK4 + `Gtk4LayerShell` (`zwlr_layer_shell_v1`) click-through Wayland overlay for `fht-compositor`. Auto-discovers the active `fhtc-*.socket`, polls `cursor-position` over raw Unix socket (~0.12 ms/call), and supports both Cycles sprite mode and procedural Cairo mode.
-- `desktop/xcursor/Snowmei/` — Generated Linux XCursor theme (`left_ptr`, `pointer`, animated `wait`, plus standard aliases).
-- `desktop/launch_overlay.fish` & `desktop/install_xcursor.fish` — Ready-to-run fish shell launchers.
-- `tools/render_baku_sprites.js` & `tools/export_xcursor.py` — Asset regeneration scripts.
+![Scroll roll directions and smooth in-between pose transitions](verification/snowmei_rolls_blend_qa.png)
 
-## Quick Start (Web App)
+## Features
 
-```fish
-cd /home/cyclic/OpenBot/Shared/snowmei-cursor
-python3 -m http.server 8765
-```
+- **Real-time 3D SDF raymarcher (`desktop/snowmei_gl3d.py`)**: Smooth-min metaball body, embedded glossy eyes, bone-local Snowmei markings (speckles, cheek stripes, rosettes, ringed charcoal-tipped tail), 3D toe beans, subtle graphic separation creases, die-cut sticker outline, and soft ground shadow (`~1.25 ms/frame` on an RTX 3050). Falls back to Cairo if EGL is unavailable.
+- **17 procedural animations with smooth in-between blending (`desktop/snowmei_rig.py`)**: `idle`, `walk`, `run`, `sit` (raised toe-bean paw), `loading`, `lieDown`, `sleep` (`Zzz`), `wakeUp` (yawn), `pawLeft`, `pawRight`, `pawBoth`, `spinFall` (dizzy freeze until recovery), `purr360`, `stretch`, `meow`, `roll` (scroll down: forward somersault), and `rollUp` (scroll up: springy backward flip with toe beans). Every clip switch cross-fades from the exact pose on screen using shortest-arc angles.
+- **Natural idle sleep**: Optional idle flourishes (`stretch`, `meow`, `purr360`, `sit`) play without resetting the sleep timer, so Snowmei reliably curls up (`lieDown` -> `sleep`) after `idle_sleep_sec` and wakes up as soon as the cursor moves.
+- **Global pointer-only reactions (`desktop/input_listener.py`)**: Opens only pointer `/dev/input/event*` devices (never keyboard-only devices) for left/right/middle click swats, drag hold-on, and opposite scroll rolls, plus shake-to-tumble from live `fht-compositor` IPC coordinates.
+- **PipeWire synthesized sounds (`desktop/snowmei_audio.py`)**: Pure-stdlib WAV effects cached in `~/.cache/snowmei-cursor/sounds/` and played via `pw-play` (muted cleanly via config).
+- **Live GTK4 settings panel (`desktop/snowmei_app.py`)**: Animated preview, 7 coats (`Snowmei` default, plus `Obsidian`, `Bengal`, `Ragdoll`, `British Blue`, `Bobtail`, `Scottish Fold`), size, anchor, follow mode, shading, sticker outline, click marker, sound controls, move toggles, and one-click triggers hot-reloaded from `~/.config/snowmei-cursor/config.json`.
+- **Click-through Wayland overlay (`desktop/snowmei_overlay.py`)**: Uses `zwlr_layer_shell_v1` `LAYER_OVERLAY` with an empty `wl_surface.set_input_region` and auto-discovers the active `fhtc-*.socket` without restarting `fht-compositor`.
+- **Optional extras**: Static XCursor theme (`desktop/xcursor/Snowmei/`) and interactive companion web playground (`index.html`).
 
-Open:
-- Playground: `http://localhost:8765/#play`
-- Sprite Sheet & Rig Inspector: `http://localhost:8765/#sheet`
-- Product Showcase: `http://localhost:8765/#showcase`
+## Requirements
 
-## Quick Start (Real `fht-compositor` Desktop Overlay)
+- Linux Wayland with `fht-compositor` (exposing `fhtc-*.socket` and `zwlr_layer_shell_v1`)
+- System packages (Debian/Ubuntu names):
+  `python3`, `python3-gi`, `python3-cairo`, `python3-numpy`, `python3-pil`, `gir1.2-gtk-4.0`, `gir1.2-gtk4layershell-1.0`, `libgtk4-layer-shell0`, `libegl1`, `libgles2`
+- Optional: `pipewire-bin` (`pw-play` for audio), `fish` (for `.fish` launchers), `input` group membership (for global clicks/scroll via `/dev/input/event*`)
 
-Does **not** modify `compositor.toml` or restart `fht-compositor`. Uses `zwlr_layer_shell_v1` `LAYER_OVERLAY` with an empty `cairo.Region` input region so every click passes cleanly through to windows underneath.
+## Install
 
-```fish
-cd /home/cyclic/OpenBot/Shared/snowmei-cursor
-
-# Start Snowmei following your desktop pointer (real Cycles sticker sprites)
-fish desktop/launch_overlay.fish start --size 96 --cursor-ring
-
-# Or use the procedural Cairo rig
-fish desktop/launch_overlay.fish start --mode procedural --size 100
-
-# Check status / stop
-fish desktop/launch_overlay.fish status
-fish desktop/launch_overlay.fish stop
-```
-
-## Optional: Snowmei XCursor Theme
+### Option 1: User-local install (recommended, no root)
 
 ```fish
-cd /home/cyclic/OpenBot/Shared/snowmei-cursor
-fish desktop/install_xcursor.fish
+fish packaging/install.fish
+# Optional extras:
+fish packaging/install.fish --with-xcursor --enable-service
 ```
 
-Preview inside any app with `set -gx XCURSOR_THEME Snowmei` (does not alter compositor config automatically).
+Installs commands into `~/.local/bin/`, runtime files into `~/.local/share/snowmei-cursor/`, a desktop launcher (`Snowmei Cursor`), an app icon, and a `systemd --user` unit (`snowmei-cursor.service`). Uninstall anytime with `fish packaging/install.fish --uninstall`.
+
+### Option 2: Debian/Ubuntu `.deb` package
+
+```fish
+fish packaging/build_deb.fish
+doas dpkg -i dist/snowmei-cursor_0.1.0_all.deb
+```
+
+### Option 3: Python wheel / sdist
+
+```fish
+uv build
+```
+
+Builds a pure-Python wheel and source tarball in `dist/` (system GTK4/PyGObject/EGL packages are still required at runtime).
+
+### Option 4: Run directly from checkout
+
+```fish
+fish desktop/launch.fish start
+fish desktop/launch.fish app
+fish desktop/launch.fish status
+fish desktop/launch.fish toggle
+fish desktop/launch.fish trigger rollUp
+fish desktop/launch.fish stop
+```
+
+## CLI Usage
+
+```fish
+snowmei-cursor-ctl start
+snowmei-cursor-ctl app
+snowmei-cursor-ctl status
+snowmei-cursor-ctl toggle
+snowmei-cursor-ctl trigger meow
+snowmei-cursor-ctl trigger pawBoth
+snowmei-cursor-ctl trigger rollUp
+snowmei-cursor-ctl reload
+snowmei-cursor-ctl stop
+```
+
+Optional `fht-compositor` keybind in `~/.config/fht/compositor.toml` (not modified automatically):
+
+```toml
+"Mod+Alt+C" = { run-command = ["snowmei-cursor-ctl", "toggle"] }
+```
+
+## Configuration
+
+Settings persist to `~/.config/snowmei-cursor/config.json` and hot-reload automatically while the overlay runs. Key defaults live in [desktop/snowmei_config.py](desktop/snowmei_config.py), including `coat`, `size`, `anchor` (`paw` or `beside`), `follow_mode`, `fps`, `mode` (`lit` or `flat`), `sticker`, `click_marker`, `sound_enabled`, `idle_sleep_sec`, and per-move toggles.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

@@ -1,8 +1,9 @@
 // Render transparent RGBA studio cutouts of Snowmei from the existing Cycles figurine scene.
-// Opens snow_leopard_figurine.blend read-only (never overwrites the source .blend).
+// Open the source Cycles figurine scene read-only (never overwrites the source .blend).
+// Pass SNOWMEI_BLEND=/path/to/snow_leopard_figurine.blend to re-render cutouts.
 
-const SRC = '/home/cyclic/OpenBot/Shared/snow-leopard-figurine/snow_leopard_figurine.blend';
-const OUT = '/home/cyclic/OpenBot/Shared/snowmei-cursor/assets';
+const SRC = process.env.SNOWMEI_BLEND || './snow_leopard_figurine.blend';
+const OUT = process.env.SNOWMEI_OUT || './assets';
 
 await ba.session.open({ path: SRC });
 

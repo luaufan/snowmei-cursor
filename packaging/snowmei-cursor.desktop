@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Snowmei Cursor
+GenericName=Animated Desktop Cursor
+Comment=Configure and control the Snowmei animated Wayland desktop cursor
+Exec=snowmei-cursor-app
+Icon=snowmei-cursor
+Terminal=false
+Categories=Utility;DesktopSettings;GTK;
+Keywords=cursor;cat;snowmei;wayland;fht;
+StartupNotify=true

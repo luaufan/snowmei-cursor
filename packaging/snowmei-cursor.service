@@ -1,0 +1,14 @@
+[Unit]
+Description=Snowmei animated Wayland cursor overlay (fht-compositor)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+UnsetEnvironment=FHTC_SOCKET_PATH
+ExecStart=snowmei-cursor
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

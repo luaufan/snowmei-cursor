@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Native Wayland click-through Snowmei desktop companion for fht-compositor.
+"""Native Wayland click-through animated Snowmei desktop pet for fht-compositor.
 
-Uses:
-  - GTK4 + Gtk4LayerShell (zwlr_layer_shell_v1, LAYER_OVERLAY, empty input region)
-  - Active fht-compositor IPC Unix socket (`fhtc-*-wayland-*.socket`) for sub-ms
-    live cursor coordinates (~0.12 ms/call), zero root, zero compositor restart.
-  - Real Baku Cycles RGBA sticker-outlined Snowmei cutouts (`--mode sprite`) or
-    procedural Cairo Snowmei (`--mode procedural`).
+Features:
+  - Full 16-clip procedural 3D-projected Snowmei rig (Cairo, lit/flat + sticker outline)
+  - Real global click swat + fading click marker (paw print / dot / ring)
+  - Real global drag hold-on & scroll-wheel roll (via pointer-only /dev/input/event*)
+  - Real mouse shake -> dizzy spin & fall
+  - Idle lie down -> sleep (Zzz) -> wake-up yawn
+  - Cozy idle flourishes (stretch, meow, purr 360°, *paws at you*)
+  - Live PipeWire audio (meow, swat, purr, tumble, roll, yawn)
+  - Hot-reloaded config (~/.config/snowmei-cursor/config.json) + Unix control socket
+  - 100% click-through zwlr_layer_shell_v1 LAYER_OVERLAY (zero compositor restart)
 """
 
 from __future__ import annotations
@@ -17,16 +21,17 @@ import glob
 import json
 import math
 import os
+import random
 import signal
 import socket
 import sys
+import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 
 def _ensure_layer_shell_preloaded() -> None:
-    """libgtk4-layer-shell must be loaded before libwayland-client in Python GI."""
     if "--self-test" in sys.argv:
         return
     if os.environ.get("SNOWMEI_LS_PRELOADED") == "1":
@@ -52,20 +57,23 @@ _ensure_layer_shell_preloaded()
 if not os.environ.get("GDK_BACKEND") and os.environ.get("WAYLAND_DISPLAY"):
     os.environ["GDK_BACKEND"] = "wayland"
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import cairo
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 gi.require_version("Gtk4LayerShell", "1.0")
-import cairo
 from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell
 
-ROOT = Path(__file__).resolve().parent.parent
-ASSETS = ROOT / "assets"
+import snowmei_rig as rig
+from input_listener import PointerListener
+from snowmei_audio import SnowmeiAudio
+from snowmei_config import CONFIG_PATH, CTL_SOCKET, config_mtime, load_config, save_config
 
 
 def find_live_fht_socket() -> Optional[str]:
-    """Find a live, responsive fht-compositor IPC socket (ignores stale env vars)."""
     candidates: list[str] = []
     env_sock = os.environ.get("FHTC_SOCKET_PATH")
     if env_sock:
@@ -91,8 +99,7 @@ def find_live_fht_socket() -> Optional[str]:
                 s.settimeout(0.25)
                 s.connect(path)
                 s.sendall(b'"version"\n')
-                reply = s.recv(1024)
-                if reply:
+                if s.recv(1024):
                     return path
         except OSError:
             continue
@@ -100,8 +107,6 @@ def find_live_fht_socket() -> Optional[str]:
 
 
 class FhtIPC:
-    """Tiny persistent Unix-socket client for fht-compositor IPC."""
-
     def __init__(self, sock_path: str) -> None:
         self.sock_path = sock_path
         self.sock: Optional[socket.socket] = None
@@ -144,13 +149,10 @@ class FhtIPC:
                     new_path = find_live_fht_socket()
                     if new_path:
                         self.sock_path = new_path
-                continue
         return None
 
     def cursor_pos(self) -> Optional[tuple[float, float]]:
         res = self.query("cursor-position")
-        if not res:
-            return None
         cp = res.get("cursor-position") if isinstance(res, dict) else None
         if isinstance(cp, dict) and "x" in cp and "y" in cp:
             return float(cp["x"]), float(cp["y"])
@@ -169,116 +171,20 @@ class FhtIPC:
         return "default", 0, 0, 1920, 1080
 
 
-def load_sprite_surface(path: Path) -> Optional[cairo.ImageSurface]:
-    if not path.exists():
-        return None
-    return cairo.ImageSurface.create_from_png(str(path))
-
-
-def draw_procedural_snowmei(cr: cairo.Context, cx: float, cy: float, size: float, t: float, state: str, flip: bool) -> None:
-    """Clean pure-Cairo fallback Snowmei figurine when sprites aren't used."""
-    s = size / 110.0
-    bob = math.sin(t * (11.0 if state == "walk" else 2.8)) * (3.5 if state == "walk" else 1.8) * s
-    cr.save()
-    cr.translate(cx, cy + bob)
-    if flip:
-        cr.scale(-1, 1)
-
-    # Shadow
-    cr.set_source_rgba(0.08, 0.09, 0.12, 0.22)
-    cr.save()
-    cr.scale(1.0, 0.34)
-    cr.arc(0, 112 * s, 36 * s, 0, math.tau)
-    cr.fill()
-    cr.restore()
-
-    # Plush tail with charcoal tip
-    cr.set_line_cap(cairo.LINE_CAP_ROUND)
-    cr.set_line_width(14 * s)
-    cr.set_source_rgb(0.95, 0.95, 0.96)
-    cr.move_to(14 * s, 26 * s)
-    cr.curve_to(44 * s, 26 * s, 50 * s, 8 * s, 44 * s, -4 * s)
-    cr.stroke()
-    cr.set_source_rgb(0.18, 0.18, 0.20)
-    cr.arc(44 * s, -4 * s, 7.5 * s, 0, math.tau)
-    cr.fill()
-
-    # White sticker backing
-    cr.set_source_rgba(0.98, 0.98, 0.97, 0.96)
-    cr.arc(0, 10 * s, 28 * s, 0, math.tau)
-    cr.arc(0, -18 * s, 24 * s, 0, math.tau)
-    cr.fill()
-
-    # Rounded snow-leopard ears with smoky rim
-    for side in (-1, 1):
-        cr.set_source_rgb(0.45, 0.46, 0.49)
-        cr.arc(side * 16 * s, -34 * s, 8.8 * s, 0, math.tau)
-        cr.fill()
-        cr.set_source_rgb(0.87, 0.82, 0.82)
-        cr.arc(side * 16 * s, -34 * s, 4.8 * s, 0, math.tau)
-        cr.fill()
-
-    # Body & head
-    cr.set_source_rgb(0.94, 0.95, 0.96)
-    cr.arc(0, 12 * s, 23 * s, 0, math.tau)
-    cr.arc(0, -18 * s, 20.5 * s, 0, math.tau)
-    cr.fill()
-
-    # Forehead speckles
-    cr.set_source_rgb(0.26, 0.27, 0.30)
-    for fx, fy in ((-5, -31), (0, -32), (5, -31), (-3, -28), (3, -28), (0, -25)):
-        cr.arc(fx * s, fy * s, 1.3 * s, 0, math.tau)
-        cr.fill()
-
-    # Liquid-black Mei Mei eyes + crisp catchlight
-    if state == "sleep":
-        cr.set_source_rgb(0.09, 0.07, 0.07)
-        cr.set_line_width(2.2 * s)
-        for side in (-1, 1):
-            cr.arc(side * 7.8 * s, -19 * s, 4.5 * s, 0.2, math.pi - 0.2)
-            cr.stroke()
-    else:
-        for side in (-1, 1):
-            cr.set_source_rgb(0.09, 0.06, 0.06)
-            cr.arc(side * 7.8 * s, -19 * s, 5.2 * s, 0, math.tau)
-            cr.fill()
-            cr.set_source_rgb(1, 1, 1)
-            cr.arc((side * 7.8 - 1.8) * s, -21 * s, 1.6 * s, 0, math.tau)
-            cr.fill()
-
-    # Wide nose
-    cr.set_source_rgb(0.18, 0.18, 0.21)
-    cr.save()
-    cr.translate(0, -11 * s)
-    cr.scale(1.3, 0.85)
-    cr.arc(0, 0, 2.8 * s, 0, math.tau)
-    cr.fill()
-    cr.restore()
-
-    # Signature raised paw with black toe beans
-    cr.set_source_rgb(0.96, 0.96, 0.97)
-    cr.arc(10 * s, 14 * s, 10.5 * s, 0, math.tau)
-    cr.fill()
-    cr.set_source_rgb(0.09, 0.09, 0.11)
-    cr.arc(10 * s, 16 * s, 4.2 * s, 0, math.tau)
-    cr.fill()
-    for tx, ty in ((-5, -3), (-1.8, -5.5), (1.8, -5.5), (5, -3)):
-        cr.arc((10 + tx) * s, (14 + ty) * s, 1.8 * s, 0, math.tau)
-        cr.fill()
-
-    cr.restore()
-
-
 class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
-    def __init__(self, app: Gtk.Application, ipc: FhtIPC, args: argparse.Namespace) -> None:
-        super().__init__(application=app, title="Snowmei Cursor Overlay")
+    def __init__(self, app: Gtk.Application, ipc: FhtIPC, cfg: dict[str, Any], cli_args: argparse.Namespace) -> None:
+        super().__init__(application=app, title="Snowmei Cursor")
+        self.app = app
         self.ipc = ipc
-        self.args = args
+        self.cfg = cfg
+        self.cfg_mtime = config_mtime()
+        self.audio = SnowmeiAudio()
+        self.rng = random.Random()
 
         out_name, ox, oy, ow, oh = ipc.primary_output()
-        self.out_x, self.out_y, self.out_w, self.out_h = ox, oy, ow, oh
+        self.out_name, self.out_x, self.out_y, self.out_w, self.out_h = out_name, ox, oy, ow, oh
 
-        # Configure click-through Wayland layer-shell overlay
+        # Click-through Wayland layer-shell overlay
         Gtk4LayerShell.init_for_window(self)
         Gtk4LayerShell.set_namespace(self, "snowmei-cursor")
         Gtk4LayerShell.set_layer(self, Gtk4LayerShell.Layer.OVERLAY)
@@ -295,20 +201,11 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
         self.set_decorated(False)
         self.set_default_size(ow, oh)
 
-        # Transparent CSS background
         css = Gtk.CssProvider()
         css.load_from_data(b"window, drawingarea { background: transparent; background-color: rgba(0,0,0,0); }")
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
-
-        # Load Snowmei Cycles sticker cutouts
-        self.sprites: dict[str, Optional[cairo.ImageSurface]] = {
-            "hero": load_sprite_surface(ASSETS / "snowmei_sticker_hero.png"),
-            "front": load_sprite_surface(ASSETS / "snowmei_sticker_front.png"),
-            "side_r": load_sprite_surface(ASSETS / "snowmei_sticker_side_r.png"),
-            "side_l": load_sprite_surface(ASSETS / "snowmei_sticker_side_l.png"),
-        }
 
         self.area = Gtk.DrawingArea()
         self.area.set_hexpand(True)
@@ -316,73 +213,436 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
         self.area.set_draw_func(self.on_draw)
         self.set_child(self.area)
 
-        # State
+        # Pointer-only global input listener (clicks, drag holds, scroll wheel)
+        self.listener: Optional[PointerListener] = None
+        self.input_active = False
+        if not cli_args.no_input and cfg.get("global_input", True):
+            pl = PointerListener()
+            if pl.start():
+                self.listener = pl
+                self.input_active = True
+
+        # Live animation & cursor state
         pos = ipc.cursor_pos() or (ow * 0.5, oh * 0.5)
-        self.target_x, self.target_y = pos[0] - ox, pos[1] - oy
-        self.cat_x, self.cat_y = self.target_x + args.offset_x, self.target_y + args.offset_y
-        self.facing_left = False
-        self.anim_state = "idle"
+        self.cursor_x, self.cursor_y = pos[0] - ox, pos[1] - oy
+        self.last_cursor = (self.cursor_x, self.cursor_y)
+        self.cat_x = self.cursor_x + float(cfg.get("offset_x", 54))
+        self.cat_y = self.cursor_y + float(cfg.get("offset_y", 48))
+        self.cat_yaw = 0.0
+        self.clip = "idle"
+        self.clip_t = 0.0
+        self._blend_from: Optional[rig.Pose] = None
+        self._blend_t = 0.0
+        self._blend_dur = 0.0
+        self._last_pose: Optional[rig.Pose] = None
         self.idle_sec = 0.0
-        self.t = 0.0
+        self.next_flourish_at = self.rng.uniform(7.5, 13.0)
+        self.roll_until = 0.0
+        self.dragging = False
+        self.left_down_at = 0.0
+        self.shake_samples: list[tuple[float, float]] = []
+        self.click_markers: list[dict[str, float]] = []
+        self.swat_screen: Optional[tuple[float, float]] = None
+        self.ema_vx = 0.0
+        self.ema_vy = 0.0
+        self.ema_speed = 0.0
+        self.stop_hold = 0.0
         self.last_tick = time.monotonic()
-        self.last_cursor = pos
+        self.last_cfg_check = time.monotonic()
 
         self.connect("realize", self._apply_click_through)
         self.connect("map", self._apply_click_through)
 
-        interval_ms = max(8, int(round(1000.0 / max(15, args.fps))))
-        GLib.timeout_add(interval_ms, self.on_tick)
+        # Control socket server thread
+        self._ctl_stop = threading.Event()
+        self._start_ctl_server()
+
+        fps = int(max(20, min(120, cfg.get("fps", 60))))
+        GLib.timeout_add(max(8, int(round(1000.0 / fps))), self.on_tick)
+
+        # Real-time RTX 3050 3D SDF raymarcher (falls back to Cairo only if EGL unavailable)
+        self.gl3d = None
+        self._gl3d_size = 0
+        self._gl3d_buf = None
+        if not getattr(cli_args, "cairo_fallback", False):
+            try:
+                from snowmei_gl3d import SnowmeiGL3DRenderer
+                sz = int(max(160, min(320, round(float(cfg.get("size", 108)) * 2.1))))
+                self.gl3d = SnowmeiGL3DRenderer(sz, sz)
+                self._gl3d_size = sz
+            except Exception as exc:
+                print(f"[snowmei-cursor] GL3D init failed, using Cairo fallback: {exc}", flush=True)
 
         print(
-            f"[snowmei-overlay] Active on {out_name} ({ow}x{oh}), socket={ipc.sock_path}, mode={args.mode}, size={args.size}px",
+            f"[snowmei-cursor] Active on {out_name} ({ow}x{oh}), socket={ipc.sock_path}, "
+            f"renderer={'GL3D-SDF (' + str(self._gl3d_size) + 'px)' if self.gl3d else 'Cairo'}, "
+            f"coat={cfg.get('coat')}, size={cfg.get('size')}px, "
+            f"global_input={'on (' + str(len(self.listener.devices)) + ' pointer devs)' if self.listener else 'off'}",
             flush=True,
         )
 
     def _apply_click_through(self, *_args: object) -> None:
         surface = self.get_surface()
         if surface is not None:
-            empty = cairo.Region()
-            surface.set_input_region(empty)
-            try:
-                # Re-assert once mapped so Wayland commits the empty input region cleanly
-                self.area.queue_draw()
-            except Exception:
-                pass
+            surface.set_input_region(cairo.Region())
+            self.area.queue_draw()
+
+    def _start_ctl_server(self) -> None:
+        try:
+            if CTL_SOCKET.exists():
+                CTL_SOCKET.unlink()
+        except OSError:
+            pass
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(CTL_SOCKET))
+        srv.listen(4)
+        srv.settimeout(0.4)
+        self._ctl_srv = srv
+
+        def loop() -> None:
+            while not self._ctl_stop.is_set():
+                try:
+                    conn, _ = srv.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                with conn:
+                    try:
+                        msg = conn.recv(4096).decode("utf-8", "replace").strip()
+                        resp = self._handle_ctl_sync(msg)
+                        conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+                    except OSError:
+                        pass
+
+        self._ctl_thread = threading.Thread(target=loop, name="snowmei-ctl", daemon=True)
+        self._ctl_thread.start()
+
+    def _handle_ctl_sync(self, msg: str) -> dict[str, Any]:
+        parts = msg.split()
+        if not parts:
+            return {"ok": False, "error": "empty"}
+        cmd = parts[0].lower()
+        if cmd == "status":
+            return {
+                "ok": True,
+                "paused": bool(self.cfg.get("paused")),
+                "clip": self.clip,
+                "coat": self.cfg.get("coat"),
+                "size": self.cfg.get("size"),
+                "output": self.out_name,
+                "global_input": self.input_active,
+            }
+        if cmd == "reload":
+            GLib.idle_add(self._reload_config)
+            return {"ok": True}
+        if cmd == "pause":
+            GLib.idle_add(self._set_paused, True)
+            return {"ok": True, "paused": True}
+        if cmd == "resume":
+            GLib.idle_add(self._set_paused, False)
+            return {"ok": True, "paused": False}
+        if cmd == "toggle":
+            nxt = not bool(self.cfg.get("paused"))
+            GLib.idle_add(self._set_paused, nxt)
+            return {"ok": True, "paused": nxt}
+        if cmd == "trigger" and len(parts) >= 2:
+            clip = parts[1]
+            if clip not in rig.CLIPS:
+                return {"ok": False, "error": f"unknown clip: {clip}"}
+            GLib.idle_add(self.trigger_clip, clip, True)
+            return {"ok": True, "clip": clip}
+        if cmd == "quit":
+            GLib.idle_add(self.app.quit)
+            return {"ok": True}
+        return {"ok": False, "error": f"unknown cmd: {cmd}"}
+
+    def _set_paused(self, paused: bool) -> bool:
+        self.cfg["paused"] = paused
+        save_config(self.cfg)
+        self.cfg_mtime = config_mtime()
+        self.area.queue_draw()
+        return False
+
+    def _reload_config(self) -> bool:
+        self.cfg = load_config()
+        self.cfg_mtime = config_mtime()
+        self.area.queue_draw()
+        return False
+
+    def _play_snd(self, name: str, min_gap: float = 0.09) -> None:
+        self.audio.play(
+            name,
+            volume=float(self.cfg.get("sound_volume", 0.65)),
+            enabled=bool(self.cfg.get("sound_enabled", True)),
+            min_gap=min_gap,
+        )
+
+    def _set_clip(self, clip_id: str, new_t: float = 0.0) -> None:
+        if clip_id == self.clip:
+            self.clip_t = new_t
+            return
+        dur = rig.transition_duration(self.clip, clip_id)
+        if dur > 0.0 and self._last_pose is not None:
+            self._blend_from = rig.clone_pose(self._last_pose)
+            self._blend_t = 0.0
+            self._blend_dur = dur
+        else:
+            self._blend_from = None
+            self._blend_t = 0.0
+            self._blend_dur = 0.0
+        self.clip = clip_id
+        self.clip_t = new_t
+
+    def trigger_clip(self, clip_id: str, with_sound: bool = True, reset_idle: bool = True) -> bool:
+        if clip_id not in rig.CLIPS:
+            return False
+        self._set_clip(clip_id, 0.0)
+        if reset_idle and clip_id not in ("sleep", "lieDown"):
+            self.idle_sec = 0.0
+            self.next_flourish_at = self.rng.uniform(7.5, 12.0)
+        if with_sound:
+            if clip_id == "meow":
+                self._play_snd("meow", 0.25)
+            elif clip_id in ("pawLeft", "pawRight", "pawBoth"):
+                self._play_snd("swat", 0.08)
+            elif clip_id == "purr360":
+                self._play_snd("purr", 1.2)
+            elif clip_id == "spinFall":
+                self._play_snd("tumble", 0.6)
+            elif clip_id == "wakeUp":
+                self._play_snd("yawn", 0.8)
+            elif clip_id in ("roll", "rollUp"):
+                self._play_snd("roll", 0.25)
+        return False
+
+    def _add_click_marker(self, x: float, y: float) -> None:
+        if self.cfg.get("click_marker", "paw") == "none":
+            return
+        self.click_markers.append({"x": x, "y": y, "age": 0.0, "max_age": 0.68})
+
+    def _handle_pointer_events(self, now: float) -> None:
+        if not self.listener:
+            return
+        moves = self.cfg.get("moves", {})
+        for ev in self.listener.drain():
+            if not ev:
+                continue
+            if ev == "left_down":
+                self.left_down_at = now
+                self.swat_screen = (self.cursor_x, self.cursor_y)
+                self._add_click_marker(self.cursor_x, self.cursor_y)
+                if moves.get("click_swat", True) and not self.cfg.get("paused"):
+                    self.trigger_clip("pawLeft", with_sound=True)
+            elif ev == "left_up":
+                self.left_down_at = 0.0
+                self.dragging = False
+            elif ev == "right_down":
+                self.swat_screen = (self.cursor_x, self.cursor_y)
+                self._add_click_marker(self.cursor_x, self.cursor_y)
+                if moves.get("click_swat", True) and not self.cfg.get("paused"):
+                    self.trigger_clip("pawRight", with_sound=True)
+            elif ev == "middle_down":
+                self.swat_screen = (self.cursor_x, self.cursor_y)
+                self._add_click_marker(self.cursor_x, self.cursor_y)
+                if moves.get("click_swat", True) and not self.cfg.get("paused"):
+                    self.trigger_clip("pawBoth", with_sound=True)
+            elif ev in ("scroll_up", "scroll_down"):
+                if moves.get("scroll_roll", True) and not self.cfg.get("paused"):
+                    self.roll_until = now + 0.72
+                    target_roll = "rollUp" if ev == "scroll_up" else "roll"
+                    if self.clip != target_roll:
+                        self.trigger_clip(target_roll, with_sound=True)
+
+        if self.left_down_at > 0.0 and moves.get("drag_hold", True) and (now - self.left_down_at) > 0.18:
+            self.dragging = True
 
     def on_tick(self) -> bool:
         now = time.monotonic()
-        dt = min(0.08, max(0.001, now - self.last_tick))
+        dt = min(0.06, max(0.001, now - self.last_tick))
         self.last_tick = now
-        self.t += dt
 
+        # Hot-reload config.json if modified by the settings app
+        if now - self.last_cfg_check > 0.25:
+            self.last_cfg_check = now
+            mt = config_mtime()
+            if mt > self.cfg_mtime:
+                self._reload_config()
+
+        if self.cfg.get("paused"):
+            # Still drain pointer events so nothing piles up
+            if self.listener:
+                self.listener.drain()
+            self.area.queue_draw()
+            return True
+
+        # Update cursor coordinates from fht-compositor IPC (~0.12 ms)
         pos = self.ipc.cursor_pos()
         if pos is not None:
-            moved = math.hypot(pos[0] - self.last_cursor[0], pos[1] - self.last_cursor[1])
-            self.last_cursor = pos
-            self.target_x = pos[0] - self.out_x + self.args.offset_x
-            self.target_y = pos[1] - self.out_y + self.args.offset_y
-            if moved > 1.5:
+            self.cursor_x = pos[0] - self.out_x
+            self.cursor_y = pos[1] - self.out_y
+
+        cur_dx = self.cursor_x - self.last_cursor[0]
+        cur_dy = self.cursor_y - self.last_cursor[1]
+        moved = math.hypot(cur_dx, cur_dy)
+        self.last_cursor = (self.cursor_x, self.cursor_y)
+
+        self._handle_pointer_events(now)
+
+        moves = self.cfg.get("moves", {})
+
+        # Shake detection -> dizzy spinFall!
+        if moves.get("shake_tumble", True) and moved > 1.0:
+            self.shake_samples.append((self.cursor_x, now))
+            while self.shake_samples and (now - self.shake_samples[0][1]) > 0.45:
+                self.shake_samples.pop(0)
+            flips = 0
+            last_dir = 0
+            for i in range(1, len(self.shake_samples)):
+                dx_s = self.shake_samples[i][0] - self.shake_samples[i - 1][0]
+                if abs(dx_s) > 16.0:
+                    d = 1 if dx_s > 0 else -1
+                    if last_dir and d != last_dir:
+                        flips += 1
+                    last_dir = d
+            if flips >= 4 and self.clip != "spinFall":
+                self.shake_samples.clear()
+                self.trigger_clip("spinFall", with_sound=True)
+
+        # Advance active clip clock and smooth in-between blend clock
+        clip_def = rig.CLIPS.get(self.clip, rig.CLIPS["idle"])
+        self.clip_t += dt
+        if self._blend_from is not None:
+            self._blend_t += dt
+            if self._blend_t >= self._blend_dur:
+                self._blend_from = None
+                self._blend_dur = 0.0
+        if self.clip in ("roll", "rollUp") and now >= self.roll_until:
+            self._set_clip("idle", 0.0)
+        elif not clip_def["loop"] and self.clip_t >= clip_def["duration"]:
+            self._set_clip(clip_def.get("next", "idle"), 0.0)
+        elif clip_def["loop"]:
+            self.clip_t %= clip_def["duration"]
+
+        # Follow target using a STABLE rest anchor so breathing/walking paw swing
+        # never feeds back into target position (fixes stationary spazzing!).
+        scale = float(self.cfg.get("size", 104)) / 82.0
+        anchor_mode = str(self.cfg.get("anchor", "paw"))
+        follow_mode = str(self.cfg.get("follow_mode", "instant"))
+        if anchor_mode == "paw":
+            # Match Cat Cursor layout: cat stands snug up-and-right of the click dot
+            # with her front-left paw hovering right behind it, facing straight at the dot.
+            tx = rig.clamp(self.cursor_x + 24.0 * scale, 28.0, self.out_w - 28.0)
+            ty = rig.clamp(self.cursor_y - 4.0 * scale, 54.0, self.out_h - 12.0)
+        else:
+            ox = float(self.cfg.get("offset_x", 42))
+            oy = float(self.cfg.get("offset_y", 32))
+            if self.dragging:
+                ox *= 0.40
+                oy *= 0.45
+            tx = rig.clamp(self.cursor_x + ox, 28.0, self.out_w - 28.0)
+            ty = rig.clamp(self.cursor_y + oy, 54.0, self.out_h - 12.0)
+
+        dx = tx - self.cat_x
+        dy = ty - self.cat_y
+        dist = math.hypot(dx, dy)
+        # Smooth cursor velocity so discrete 0px / 10px mouse ticks never spike into `run`
+        vel_k = 1.0 - math.exp(-dt / 0.085)
+        self.ema_vx += ((cur_dx / max(dt, 1e-3)) - self.ema_vx) * vel_k
+        self.ema_vy += ((cur_dy / max(dt, 1e-3)) - self.ema_vy) * vel_k
+        self.ema_speed = math.hypot(self.ema_vx, self.ema_vy)
+
+        locked = self.clip in ("pawLeft", "pawRight", "pawBoth", "meow", "purr360", "spinFall", "lieDown", "wakeUp", "roll", "rollUp")
+
+        # Wake up immediately if cursor moves while napping or lying down
+        if self.clip in ("sleep", "lieDown") and moved > 2.5:
+            self.trigger_clip("wakeUp", with_sound=True)
+            locked = True
+
+        # Crisp exponential catch-up + TRUE full 360° heading (NO front-facing clamp!)
+        def _lerp_angle(cur: float, tgt: float, k: float) -> float:
+            diff = math.atan2(math.sin(tgt - cur), math.cos(tgt - cur))
+            return cur + diff * k
+
+        def _switch_gait(target: str) -> None:
+            if self.clip == target:
+                return
+            if self.clip in ("walk", "run") and target in ("walk", "run"):
+                old_dur = rig.CLIPS[self.clip]["duration"]
+                new_dur = rig.CLIPS[target]["duration"]
+                phase = (self.clip_t / old_dur) % 1.0
+                self._set_clip(target, phase * new_dur)
+            else:
+                self._set_clip(target, 0.0)
+
+        rate = 34.0 if follow_mode == "instant" else 17.0 if follow_mode == "snappy" else 8.0
+        alpha = 1.0 - math.exp(-rate * dt)
+        if not locked and moves.get("walk_run", True):
+            moving = self.clip in ("walk", "run")
+            is_running = self.clip == "run"
+            want_move = (dist > 8.0 or self.ema_speed > 55.0) if not moving else (dist > 3.2 or self.ema_speed > 40.0)
+            if want_move:
+                self.stop_hold = 0.0
+                self.cat_x += dx * alpha
+                self.cat_y += dy * alpha
+                if is_running:
+                    next_gait = "walk" if (self.ema_speed < 480.0 and dist < 90.0 and not self.dragging) else "run"
+                else:
+                    next_gait = "run" if (self.ema_speed > 780.0 or dist > 140.0 or self.dragging) else "walk"
+                _switch_gait(next_gait)
+
+                # Smooth heading from EMA velocity when gliding, else target vector
+                if self.ema_speed > 45.0:
+                    hx, hy = self.ema_vx, self.ema_vy
+                else:
+                    hx, hy = dx, dy
+                if math.hypot(hx, hy) > 3.0:
+                    target_yaw = math.atan2(hx, hy)
+                    self.cat_yaw = _lerp_angle(self.cat_yaw, target_yaw, 1.0 - math.exp(-12.0 * dt))
                 self.idle_sec = 0.0
             else:
-                self.idle_sec += dt
+                if moving:
+                    self.stop_hold += dt
+                    self.cat_x += dx * alpha
+                    self.cat_y += dy * alpha
+                    # Hold walk briefly so tiny gaps in slow mouse drags never flash to idle!
+                    if self.stop_hold >= 0.16:
+                        self.cat_x = tx
+                        self.cat_y = ty
+                        self._set_clip("idle", 0.0)
+                        self.stop_hold = 0.0
+                if moved > 1.5:
+                    self.idle_sec = 0.0
+                else:
+                    self.idle_sec += dt
+                # Hold natural 3D heading briefly after stopping, then angle toward the click dot
+                if self.idle_sec > 1.1:
+                    rest_yaw = -0.55 if anchor_mode == "paw" else 0.0
+                    self.cat_yaw = _lerp_angle(self.cat_yaw, rest_yaw, 1.0 - math.exp(-4.5 * dt))
 
-        dx = self.target_x - self.cat_x
-        dy = self.target_y - self.cat_y
-        dist = math.hypot(dx, dy)
+                sleep_after = float(self.cfg.get("idle_sleep_sec", 18.0))
+                if moves.get("idle_sleep", True) and self.clip in ("idle", "sit", "stretch") and self.idle_sec >= sleep_after:
+                    self.trigger_clip("lieDown", with_sound=False, reset_idle=False)
+                elif moves.get("idle_flourish", True) and self.clip == "idle" and self.idle_sec >= self.next_flourish_at and self.idle_sec < sleep_after - 3.5:
+                    choice = self.rng.choice(("stretch", "meow", "purr360", "sit"))
+                    self.next_flourish_at = self.idle_sec + self.rng.uniform(8.0, 14.0)
+                    self.trigger_clip(choice, with_sound=True, reset_idle=False)
+        elif locked:
+            # Dizzy (spinFall) & nap/purr states STAY COMPLETELY STILL until recovery!
+            if self.clip == "spinFall":
+                self.shake_samples.clear()
+            elif self.clip in ("pawLeft", "pawRight", "pawBoth", "meow"):
+                rest_yaw = -0.42 if anchor_mode == "paw" else 0.0
+                self.cat_yaw = _lerp_angle(self.cat_yaw, rest_yaw, 1.0 - math.exp(-14.0 * dt))
+                if anchor_mode == "paw":
+                    self.cat_x += dx * (1.0 - math.exp(-26.0 * dt))
+                    self.cat_y += dy * (1.0 - math.exp(-26.0 * dt))
 
-        if dist > 6.0:
-            speed = min(640.0, max(190.0, dist * 4.5))
-            step = min(dist, speed * dt)
-            self.cat_x += (dx / dist) * step
-            self.cat_y += (dy / dist) * step
-            if abs(dx) > 2.0:
-                self.facing_left = dx < 0
-            self.anim_state = "walk"
-        else:
-            if not self.args.no_sleep and self.idle_sec > 15.0:
-                self.anim_state = "sleep"
-            else:
-                self.anim_state = "idle"
+        # Age fading click markers
+        for i in range(len(self.click_markers) - 1, -1, -1):
+            self.click_markers[i]["age"] += dt
+            if self.click_markers[i]["age"] >= self.click_markers[i]["max_age"]:
+                self.click_markers.pop(i)
 
         self.area.queue_draw()
         return True
@@ -393,93 +653,176 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
 
-        # Optional subtle amber click-clarity ring right under the OS cursor
-        if self.args.cursor_ring:
-            rx = self.last_cursor[0] - self.out_x
-            ry = self.last_cursor[1] - self.out_y
-            cr.set_source_rgba(0.914, 0.710, 0.227, 0.55)
+        if self.cfg.get("paused"):
+            return
+
+        # Fading click markers right at exact cursor coordinates
+        m_kind = str(self.cfg.get("click_marker", "paw"))
+        m_col = str(self.cfg.get("marker_color", "#e9b53a"))
+        m_size = float(self.cfg.get("marker_size", 1.0))
+        for mk in self.click_markers:
+            rig.draw_click_marker(cr, mk["x"], mk["y"], m_kind, m_col, mk["age"], mk["max_age"], m_size)
+
+        # Crisp sticker-outlined click dot right at exact (cursor_x, cursor_y)
+        # so the user always sees the exact click spot clear of Snowmei's body.
+        if str(self.cfg.get("anchor", "paw")) == "paw" and m_kind != "none":
+            cr.save()
+            cr.set_source_rgb(0.99, 0.99, 0.98)
+            cr.new_path()
+            cr.arc(self.cursor_x, self.cursor_y, 7.5 * m_size, 0, math.tau)
+            cr.fill()
+            cr.set_source_rgb(0.06, 0.06, 0.08)
+            cr.new_path()
+            cr.arc(self.cursor_x, self.cursor_y, 4.8 * m_size, 0, math.tau)
+            cr.fill()
+            cr.restore()
+
+        # Subtle live click-clarity ring when ring mode is selected
+        if m_kind == "ring":
+            r, g, b = rig.hex_rgb(m_col)
+            cr.set_source_rgba(r, g, b, 0.55)
             cr.set_line_width(2.0)
-            cr.arc(rx, ry, 10.0, 0, math.tau)
+            cr.new_path()
+            cr.arc(self.cursor_x, self.cursor_y, 9.5 * m_size, 0, math.tau)
             cr.stroke()
 
-        use_sprite = self.args.mode == "sprite" and self.sprites.get("hero") is not None
-        if not use_sprite:
-            draw_procedural_snowmei(cr, self.cat_x, self.cat_y, self.args.size, self.t, self.anim_state, self.facing_left)
-        else:
-            if self.anim_state == "walk":
-                surf = self.sprites["side_l"] if self.facing_left else self.sprites["side_r"]
-                bob = -abs(math.sin(self.t * 11.0)) * 9.0
-                tilt = math.sin(self.t * 11.0) * 0.08
-                sy = 1.0 + math.sin(self.t * 22.0) * 0.04
-            elif self.anim_state == "sleep":
-                surf = self.sprites["front"]
-                bob = math.sin(self.t * 2.0) * 2.0 + 4.0
-                tilt = 0.06
-                sy = 0.90 + math.sin(self.t * 2.0) * 0.025
-            else:
-                surf = self.sprites["hero"] if self.facing_left else self.sprites["front"]
-                bob = math.sin(self.t * 2.6) * 2.5
-                tilt = math.sin(self.t * 1.4) * 0.03
-                sy = 1.0 + math.sin(self.t * 2.6) * 0.018
+        # Render full 3D-projected animated Snowmei
+        scale = float(self.cfg.get("size", 108)) / 82.0
+        clip_def = rig.CLIPS.get(self.clip, rig.CLIPS["idle"])
+        pose = clip_def["pose"](self.clip_t)
+        if self.clip in ("pawLeft", "pawRight", "pawBoth") and self.swat_screen is not None:
+            sdx = self.swat_screen[0] - self.cat_x
+            sdy = self.swat_screen[1] - self.cat_y
+            local_tgt = rig.screen_to_local_paw(sdx, sdy, scale, self.cat_yaw, y_target=4.0)
+            # Also pass un-clamped local coordinates so the whole body lunges cleanly to the dot!
+            sx, sy = sdx / max(scale, 1e-4), sdy / max(scale, 1e-4)
+            rz = (4.0 * rig.CAM_COS + sy) / max(0.2, rig.CAM_SIN)
+            cyw, syw = math.cos(self.cat_yaw), math.sin(self.cat_yaw)
+            full_local = (sx * cyw - rz * syw, 4.0, sx * syw + rz * cyw)
+            rig.apply_swat_target(pose, self.clip, self.clip_t, local_tgt, full_local=full_local)
+        if self.clip != "sleep":
+            pose.eye_look_x = rig.clamp((self.cursor_x - self.cat_x) / 180.0, -1.0, 1.0)
+            pose.eye_look_y = rig.clamp((self.cursor_y - (self.cat_y - 42.0)) / 180.0, -1.0, 1.0)
 
-            if surf is None:
-                surf = self.sprites["hero"]
-            assert surf is not None
-            sw, sh = surf.get_width(), surf.get_height()
-            scale = self.args.size / max(sw, sh)
+        # Smooth cross-fade in-between animation between previous visible pose and target clip!
+        if self._blend_from is not None and self._blend_dur > 0.0:
+            blend_a = rig.smooth(self._blend_t / self._blend_dur)
+            pose = rig.blend_pose(self._blend_from, pose, blend_a)
+        self._last_pose = rig.clone_pose(pose)
 
+        if self.gl3d is not None:
+            mode = str(self.cfg.get("mode", "lit"))
+            sticker = bool(self.cfg.get("sticker", True))
+            coat_id = str(self.cfg.get("coat", "snowmei"))
+            bgra = self.gl3d.render_bgra_premul(
+                pose=pose,
+                yaw=self.cat_yaw,
+                coat_id=coat_id,
+                mode=mode,
+                sticker=sticker,
+                frame_scale=1.12,
+                time_s=self.clip_t,
+            )
+            self._gl3d_buf = bgra
+            surf = cairo.ImageSurface.create_for_data(
+                bgra, cairo.FORMAT_ARGB32, self._gl3d_size, self._gl3d_size, self._gl3d_size * 4
+            )
+            # Align GL3D ground plane smoothly with (cat_x, cat_y)!
+            draw_sz = float(self.cfg.get("size", 108)) * 1.48
             cr.save()
-            cr.translate(self.cat_x, self.cat_y + bob)
-            cr.rotate(tilt)
-            cr.scale(scale, scale * sy)
-            cr.set_source_surface(surf, -sw * 0.5, -sh * 0.55)
+            cr.translate(self.cat_x - draw_sz * 0.5, self.cat_y - draw_sz * 0.65)
+            cr.scale(draw_sz / self._gl3d_size, draw_sz / self._gl3d_size)
+            cr.set_source_surface(surf, 0, 0)
             cr.paint()
             cr.restore()
 
-        # Sleepy drifting Zzz particles
-        if self.anim_state == "sleep":
-            cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
-            cr.set_font_size(max(11, self.args.size * 0.16))
-            for i in range(3):
-                u = (self.t * 0.45 + i * 0.33) % 1.0
-                alpha = math.sin(u * math.pi) * 0.85
-                cr.set_source_rgba(0.28, 0.31, 0.38, alpha)
-                cr.move_to(self.cat_x + self.args.size * (0.22 + u * 0.18), self.cat_y - self.args.size * (0.22 + u * 0.32))
-                cr.show_text("Z" if i == 1 else "z")
+            # Draw crisp FX overlays (Zzz, hearts, stars, meow arc, impact rays, loading ring)
+            coat = rig.COAT_BY_ID.get(coat_id, rig.COATS[0])
+            def WP(pt: tuple[float, float, float]) -> tuple[float, float, float, float]:
+                return rig._proj(rig._apply_root(pt, pose), self.cat_x, self.cat_y, scale, self.cat_yaw)
+            rig._draw_fx(cr, pose, coat, self.cat_x, self.cat_y, scale, WP)
+        else:
+            rig.draw_cat(
+                cr,
+                cx=self.cat_x,
+                cy=self.cat_y,
+                scale=scale,
+                yaw=self.cat_yaw,
+                pose=pose,
+                coat_id=str(self.cfg.get("coat", "snowmei")),
+                mode=str(self.cfg.get("mode", "lit")),
+                sticker=bool(self.cfg.get("sticker", True)),
+                shadow=True,
+                show_bones=bool(self.cfg.get("show_bones", False)),
+                disc=False,
+            )
+
+    def shutdown(self) -> None:
+        self._ctl_stop.set()
+        try:
+            self._ctl_srv.close()
+        except OSError:
+            pass
+        try:
+            if CTL_SOCKET.exists():
+                CTL_SOCKET.unlink()
+        except OSError:
+            pass
+        if self.listener:
+            self.listener.stop()
+        if self.gl3d is not None:
+            self.gl3d.close()
+            self.gl3d = None
+
+
+def send_ctl(cmd: str) -> Optional[dict[str, Any]]:
+    if not CTL_SOCKET.exists():
+        return None
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(0.8)
+            s.connect(str(CTL_SOCKET))
+            s.sendall((cmd + "\n").encode("utf-8"))
+            raw = s.recv(4096).decode("utf-8", "replace")
+            return json.loads(raw)
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None
 
 
 def run_self_test() -> int:
     sock = find_live_fht_socket()
     if not sock:
-        print("FAIL: no live fht-compositor IPC socket found", file=sys.stderr)
+        print("FAIL: no live fht-compositor socket found", file=sys.stderr)
         return 1
     ipc = FhtIPC(sock)
     pos = ipc.cursor_pos()
     out = ipc.primary_output()
     ipc.close()
-    sprites_ok = all((ASSETS / f"snowmei_sticker_{k}.png").exists() for k in ("hero", "front", "side_r", "side_l"))
+    from input_listener import discover_pointer_devices
+    devs = discover_pointer_devices()
     print(json.dumps({
         "status": "ok",
         "socket": sock,
-        "output": {"name": out[0], "position": [out[1], out[2]], "size": [out[3], out[4]]},
+        "output": {"name": out[0], "size": [out[3], out[4]]},
         "cursor_position": pos,
-        "sprites_ready": sprites_ok,
-        "layer_shell_available": True,
+        "clips_available": len(rig.CLIPS),
+        "coats_available": len(rig.COATS),
+        "pointer_devices": devs,
+        "config_path": str(CONFIG_PATH),
     }, indent=2))
-    return 0 if (pos is not None and sprites_ok) else 1
+    return 0 if pos is not None else 1
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Snowmei click-through Wayland overlay for fht-compositor")
-    parser.add_argument("--size", type=float, default=96.0, help="Snowmei figurine height/width in px (default: 96)")
-    parser.add_argument("--offset-x", type=float, default=56.0, help="Horizontal follow offset from pointer (default: 56)")
-    parser.add_argument("--offset-y", type=float, default=44.0, help="Vertical follow offset from pointer (default: 44)")
-    parser.add_argument("--fps", type=int, default=60, help="Target refresh rate (default: 60)")
-    parser.add_argument("--mode", choices=["sprite", "procedural"], default="sprite", help="Render mode (default: sprite)")
-    parser.add_argument("--cursor-ring", action="store_true", help="Draw subtle amber click-clarity ring around cursor")
-    parser.add_argument("--no-sleep", action="store_true", help="Disable idle Zzz sleep mode")
-    parser.add_argument("--duration", type=float, default=0.0, help="Auto-exit cleanly after N seconds (0 = run forever)")
-    parser.add_argument("--self-test", action="store_true", help="Verify IPC socket, output geometry, and sprites then exit")
+    parser = argparse.ArgumentParser(description="Animated Snowmei desktop cursor companion for fht-compositor")
+    parser.add_argument("--size", type=float, default=None, help="Override figurine size in px")
+    parser.add_argument("--coat", type=str, default=None, help="Override coat preset id")
+    parser.add_argument("--mode", choices=["lit", "flat"], default=None, help="Override shading mode")
+    parser.add_argument("--no-input", action="store_true", help="Disable global /dev/input click/scroll listener")
+    parser.add_argument("--no-sound", action="store_true", help="Mute audio for this run")
+    parser.add_argument("--bones", action="store_true", help="Show skeleton bone overlay")
+    parser.add_argument("--duration", type=float, default=0.0, help="Auto-exit cleanly after N seconds")
+    parser.add_argument("--self-test", action="store_true", help="Verify socket, clips, pointer devices then exit")
     args = parser.parse_args()
 
     if args.self_test:
@@ -490,11 +833,25 @@ def main() -> int:
         print("Error: could not find a live fht-compositor IPC socket.", file=sys.stderr)
         return 1
 
+    cfg = load_config()
+    if args.size is not None:
+        cfg["size"] = args.size
+    if args.coat is not None:
+        cfg["coat"] = args.coat
+    if args.mode is not None:
+        cfg["mode"] = args.mode
+    if args.no_sound:
+        cfg["sound_enabled"] = False
+    if args.bones:
+        cfg["show_bones"] = True
+
     ipc = FhtIPC(sock)
-    app = Gtk.Application(application_id="dev.snowmei.overlay")
+    app = Gtk.Application(application_id="dev.snowmei.cursor.overlay")
+    holder: dict[str, SnowmeiOverlayWindow] = {}
 
     def on_activate(a: Gtk.Application) -> None:
-        win = SnowmeiOverlayWindow(a, ipc, args)
+        win = SnowmeiOverlayWindow(a, ipc, cfg, args)
+        holder["win"] = win
         win.present()
         if args.duration > 0:
             GLib.timeout_add(int(args.duration * 1000), lambda: (a.quit(), False)[1])
@@ -505,6 +862,8 @@ def main() -> int:
     try:
         return app.run(None)
     finally:
+        if "win" in holder:
+            holder["win"].shutdown()
         ipc.close()
 
 

@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Build & packaging outputs
+build/
+dist/
+*.deb
+*.whl
+*.tar.gz
+
+# XCursor build workspace
+desktop/xcursor/_work/
+
+# Runtime logs & temp files
+*.log
+*.pid
+*.tmp
+.DS_Store
