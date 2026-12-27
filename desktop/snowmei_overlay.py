@@ -247,6 +247,8 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
         self.ema_vy = 0.0
         self.ema_speed = 0.0
         self.stop_hold = 0.0
+        self.orbit_angle = math.atan2(-4.0, 24.0)  # Default perch: snug right-and-up of click dot
+        self.orbit_settling = False
         self.last_tick = time.monotonic()
         self.last_cfg_check = time.monotonic()
 
@@ -524,16 +526,48 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
         elif clip_def["loop"]:
             self.clip_t %= clip_def["duration"]
 
-        # Follow target using a STABLE rest anchor so breathing/walking paw swing
-        # never feeds back into target position (fixes stationary spazzing!).
+        # Follow target using trailing offset opposite cursor motion, then semicircle-orbit
+        # back to the resting right-of-dot perch after ~0.9s of settling (facing the dot!).
         scale = float(self.cfg.get("size", 104)) / 82.0
         anchor_mode = str(self.cfg.get("anchor", "paw"))
         follow_mode = str(self.cfg.get("follow_mode", "instant"))
+        rest_angle = math.atan2(-4.0, 24.0)
+        rest_rad = math.hypot(24.0, 4.0) * scale
+        move_rad = 31.0 * scale
+
+        def _lerp_angle(cur: float, tgt: float, k: float) -> float:
+            diff = math.atan2(math.sin(tgt - cur), math.cos(tgt - cur))
+            return cur + diff * k
+
+        def _upper_angle_diff(cur: float, tgt: float) -> float:
+            diff = math.atan2(math.sin(tgt - cur), math.cos(tgt - cur))
+            # If flipping nearly opposite sides across the dot, prefer arcing over the top (-pi/2)
+            if abs(diff) > 2.2:
+                mid = cur + diff * 0.5
+                if math.sin(mid) > 0.0:
+                    diff = diff - math.tau if diff > 0.0 else diff + math.tau
+            return diff
+
+        # Smooth cursor velocity first so discrete mouse ticks never spike into `run`
+        vel_k = 1.0 - math.exp(-dt / 0.085)
+        self.ema_vx += ((cur_dx / max(dt, 1e-3)) - self.ema_vx) * vel_k
+        self.ema_vy += ((cur_dy / max(dt, 1e-3)) - self.ema_vy) * vel_k
+        self.ema_speed = math.hypot(self.ema_vx, self.ema_vy)
+
         if anchor_mode == "paw":
-            # Match Cat Cursor layout: cat stands snug up-and-right of the click dot
-            # with her front-left paw hovering right behind it, facing straight at the dot.
-            tx = rig.clamp(self.cursor_x + 24.0 * scale, 28.0, self.out_w - 28.0)
-            ty = rig.clamp(self.cursor_y - 4.0 * scale, 54.0, self.out_h - 12.0)
+            if self.ema_speed > 55.0:
+                # Trail behind the moving cursor with a slight upward lift (moving right -> top-left!)
+                tx_dir = -self.ema_vx / self.ema_speed
+                ty_dir = (-self.ema_vy / self.ema_speed) - 0.35
+                n_dir = math.hypot(tx_dir, ty_dir) or 1.0
+                trail_ang = math.atan2(ty_dir / n_dir, tx_dir / n_dir)
+                self.orbit_angle = _lerp_angle(self.orbit_angle, trail_ang, 1.0 - math.exp(-9.0 * dt))
+                self.orbit_settling = False
+                cur_rad = move_rad
+            else:
+                cur_rad = move_rad if self.orbit_settling else rig.lerp(move_rad, rest_rad, rig.clamp(self.idle_sec / 0.6, 0.0, 1.0))
+            tx = rig.clamp(self.cursor_x + math.cos(self.orbit_angle) * cur_rad, 28.0, self.out_w - 28.0)
+            ty = rig.clamp(self.cursor_y + math.sin(self.orbit_angle) * cur_rad, 54.0, self.out_h - 12.0)
         else:
             ox = float(self.cfg.get("offset_x", 42))
             oy = float(self.cfg.get("offset_y", 32))
@@ -546,11 +580,6 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
         dx = tx - self.cat_x
         dy = ty - self.cat_y
         dist = math.hypot(dx, dy)
-        # Smooth cursor velocity so discrete 0px / 10px mouse ticks never spike into `run`
-        vel_k = 1.0 - math.exp(-dt / 0.085)
-        self.ema_vx += ((cur_dx / max(dt, 1e-3)) - self.ema_vx) * vel_k
-        self.ema_vy += ((cur_dy / max(dt, 1e-3)) - self.ema_vy) * vel_k
-        self.ema_speed = math.hypot(self.ema_vx, self.ema_vy)
 
         locked = self.clip in ("pawLeft", "pawRight", "pawBoth", "meow", "purr360", "spinFall", "lieDown", "wakeUp", "roll", "rollUp")
 
@@ -558,11 +587,6 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
         if self.clip in ("sleep", "lieDown") and moved > 2.5:
             self.trigger_clip("wakeUp", with_sound=True)
             locked = True
-
-        # Crisp exponential catch-up + TRUE full 360° heading (NO front-facing clamp!)
-        def _lerp_angle(cur: float, tgt: float, k: float) -> float:
-            diff = math.atan2(math.sin(tgt - cur), math.cos(tgt - cur))
-            return cur + diff * k
 
         def _switch_gait(target: str) -> None:
             if self.clip == target:
@@ -581,7 +605,7 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
             moving = self.clip in ("walk", "run")
             is_running = self.clip == "run"
             want_move = (dist > 8.0 or self.ema_speed > 55.0) if not moving else (dist > 3.2 or self.ema_speed > 40.0)
-            if want_move:
+            if want_move and not self.orbit_settling:
                 self.stop_hold = 0.0
                 self.cat_x += dx * alpha
                 self.cat_y += dy * alpha
@@ -601,7 +625,35 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
                     self.cat_yaw = _lerp_angle(self.cat_yaw, target_yaw, 1.0 - math.exp(-12.0 * dt))
                 self.idle_sec = 0.0
             else:
-                if moving:
+                if moved > 1.5:
+                    self.idle_sec = 0.0
+                    self.orbit_settling = False
+                else:
+                    self.idle_sec += dt
+
+                # After ~0.9s of settling, gracefully semicircle-walk around the cursor
+                # while keeping Snowmei's body turned facing the click dot!
+                ang_diff = _upper_angle_diff(self.orbit_angle, rest_angle) if anchor_mode == "paw" else 0.0
+                if anchor_mode == "paw" and self.idle_sec >= 0.90 and (abs(ang_diff) > 0.06 or self.orbit_settling):
+                    if self.ema_speed > 55.0:
+                        self.orbit_settling = False
+                    else:
+                        self.orbit_settling = True
+                        step = max(-2.5 * dt, min(2.5 * dt, ang_diff))
+                        self.orbit_angle += step
+                        tx = rig.clamp(self.cursor_x + math.cos(self.orbit_angle) * rest_rad, 28.0, self.out_w - 28.0)
+                        ty = rig.clamp(self.cursor_y + math.sin(self.orbit_angle) * rest_rad, 54.0, self.out_h - 12.0)
+                        self.cat_x += (tx - self.cat_x) * (1.0 - math.exp(-16.0 * dt))
+                        self.cat_y += (ty - self.cat_y) * (1.0 - math.exp(-16.0 * dt))
+                        _switch_gait("walk")
+                        # Stay facing straight at the click dot while walking sideways in a 3D semicircle!
+                        face_dot = math.atan2(self.cursor_x - self.cat_x, self.cursor_y - self.cat_y)
+                        self.cat_yaw = _lerp_angle(self.cat_yaw, face_dot, 1.0 - math.exp(-9.0 * dt))
+                        if abs(_upper_angle_diff(self.orbit_angle, rest_angle)) <= 0.06:
+                            self.orbit_angle = rest_angle
+                            self.orbit_settling = False
+                            self._set_clip("idle", 0.0)
+                elif moving:
                     self.stop_hold += dt
                     self.cat_x += dx * alpha
                     self.cat_y += dy * alpha
@@ -611,19 +663,18 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
                         self.cat_y = ty
                         self._set_clip("idle", 0.0)
                         self.stop_hold = 0.0
-                if moved > 1.5:
-                    self.idle_sec = 0.0
-                else:
-                    self.idle_sec += dt
-                # Hold natural 3D heading briefly after stopping, then angle toward the click dot
-                if self.idle_sec > 1.1:
-                    rest_yaw = -0.55 if anchor_mode == "paw" else 0.0
-                    self.cat_yaw = _lerp_angle(self.cat_yaw, rest_yaw, 1.0 - math.exp(-4.5 * dt))
+                # Turn gently to watch the click dot while perched
+                if not self.orbit_settling and self.idle_sec > 0.35:
+                    if anchor_mode == "paw":
+                        rest_yaw = math.atan2(self.cursor_x - self.cat_x, self.cursor_y - self.cat_y)
+                    else:
+                        rest_yaw = 0.0
+                    self.cat_yaw = _lerp_angle(self.cat_yaw, rest_yaw, 1.0 - math.exp(-5.0 * dt))
 
                 sleep_after = float(self.cfg.get("idle_sleep_sec", 18.0))
                 if moves.get("idle_sleep", True) and self.clip in ("idle", "sit", "stretch") and self.idle_sec >= sleep_after:
                     self.trigger_clip("lieDown", with_sound=False, reset_idle=False)
-                elif moves.get("idle_flourish", True) and self.clip == "idle" and self.idle_sec >= self.next_flourish_at and self.idle_sec < sleep_after - 3.5:
+                elif moves.get("idle_flourish", True) and self.clip == "idle" and not self.orbit_settling and self.idle_sec >= self.next_flourish_at and self.idle_sec < sleep_after - 3.5:
                     choice = self.rng.choice(("stretch", "meow", "purr360", "sit"))
                     self.next_flourish_at = self.idle_sec + self.rng.uniform(8.0, 14.0)
                     self.trigger_clip(choice, with_sound=True, reset_idle=False)
