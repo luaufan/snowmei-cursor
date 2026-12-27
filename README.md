@@ -28,7 +28,7 @@ Native Linux Wayland (`fht-compositor`) animated desktop cursor starring **Snowm
 
 ### Option 1: User-local install (recommended, no root)
 
-```fish
+```sh
 fish packaging/install.fish
 # Optional extras:
 fish packaging/install.fish --with-xcursor --enable-service
@@ -38,14 +38,14 @@ Installs commands into `~/.local/bin/`, runtime files into `~/.local/share/snowm
 
 ### Option 2: Debian/Ubuntu `.deb` package
 
-```fish
+```sh
 fish packaging/build_deb.fish
-doas dpkg -i dist/snowmei-cursor_0.1.0_all.deb
+sudo dpkg -i dist/snowmei-cursor_0.1.0_all.deb
 ```
 
 ### Option 3: Python wheel / sdist
 
-```fish
+```sh
 uv build
 ```
 
@@ -53,7 +53,7 @@ Builds a pure-Python wheel and source tarball in `dist/` (system GTK4/PyGObject/
 
 ### Option 4: Run directly from checkout
 
-```fish
+```sh
 fish desktop/launch.fish start
 fish desktop/launch.fish app
 fish desktop/launch.fish status
@@ -64,7 +64,7 @@ fish desktop/launch.fish stop
 
 ## CLI Usage
 
-```fish
+```sh
 snowmei-cursor-ctl start
 snowmei-cursor-ctl app
 snowmei-cursor-ctl status
