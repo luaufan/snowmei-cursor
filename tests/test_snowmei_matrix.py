@@ -175,6 +175,33 @@ class RigTests(unittest.TestCase):
                     self.assertGreaterEqual((current - previous) * (1 if sweep >= 0 else -1) + 1e-12, 0.0)
                     self.assertLessEqual(abs(current - previous), max(0.05, abs(sweep) * 0.05))
 
+    def test_swat_paw_stays_within_short_arm_reach_for_far_clicks(self):
+        far_targets = [
+            (0.0, 4.0, 100.0),
+            (-80.0, 4.0, 80.0),
+            (80.0, 4.0, 80.0),
+            (0.0, 4.0, -60.0),
+            (60.0, 4.0, 20.0),
+            (-60.0, 4.0, 20.0),
+        ]
+        for clip_id in ("pawLeft", "pawRight", "pawBoth"):
+            dur = rig.CLIPS[clip_id]["duration"]
+            for target in far_targets:
+                for step in range(25):
+                    t = dur * (step / 24)
+                    pose = rig.CLIPS[clip_id]["pose"](t)
+                    rig.apply_swat_target(pose, clip_id, t, target, full_local=target)
+                    for paw_side, name in ((-1.0, "leg_fl"), (1.0, "leg_fr")):
+                        paw = getattr(pose, name)
+                        shoulder = (pose.chest[0] + paw_side * 4.6, pose.chest[1] - 3.5, pose.chest[2] + 0.65)
+                        dist = math.dist(paw[:3], shoulder)
+                        self.assertLessEqual(
+                            dist,
+                            13.05,
+                            f"{clip_id} {name} target={target} t={t:.3f} dist={dist:.2f} paw={paw[:3]}",
+                        )
+                        self.assertGreaterEqual(paw[1], 1.99)
+
 
 class OverlayTests(unittest.TestCase):
     FRAME = 1 / 60

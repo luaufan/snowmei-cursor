@@ -1005,7 +1005,7 @@ def apply_swat_target(
     rebound = smooth((u - 0.43) / 0.13) * (1.0 - smooth((u - 0.56) / 0.19))
     settle = smooth((u - 0.59) / 0.12) * (1.0 - smooth((u - 0.71) / 0.29))
 
-    travel = min(0.54, 20.0 / max(1.0, math.hypot(tx, tz)))
+    travel = min(0.62, 24.0 / max(1.0, math.hypot(tx, tz)))
     lunge = reach - 0.18 * coil - 0.09 * rebound
     pose.root_x = tx * travel * lunge
     pose.root_z = tz * travel * lunge
@@ -1040,6 +1040,23 @@ def apply_swat_target(
             paw_x = lerp(paw_side * (5.8 + 2.1 * coil), x + (3.6 * paw_side if both else 0.0), reach)
             paw_y = lerp(3.2 + 15.0 * coil, y, reach) + 5.5 * arc + 4.0 * rebound * (1.0 - reach)
             paw_z = lerp(6.2 - 3.0 * coil, z, reach)
+            # Keep the slapping arm a short plush kitten limb from its shoulder.
+            sh_x = pose.chest[0] + paw_side * 4.6
+            sh_y = pose.chest[1] - 3.5
+            sh_z = pose.chest[2] + 0.65
+            dx = clamp(paw_x - sh_x, -9.5, 9.5)
+            dy = clamp(paw_y - sh_y, -11.0, 8.0)
+            dz = clamp(paw_z - sh_z, -5.0, 9.5)
+            dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+            max_arm = 13.0
+            if dist > max_arm:
+                k = max_arm / dist
+                dx *= k
+                dy *= k
+                dz *= k
+            paw_x = sh_x + dx
+            paw_y = max(2.0, sh_y + dy)
+            paw_z = sh_z + dz
             pad = clamp(0.72 * coil + reach, 0.0, 1.0)
             setattr(pose, name, [paw_x, paw_y, paw_z, pad, pad])
         else:
