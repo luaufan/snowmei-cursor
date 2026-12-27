@@ -437,33 +437,40 @@ def _pose_walk(t: float) -> Pose:
 
 
 def _pose_run(t: float) -> Pose:
+    """Sleek horizontal Cat-Cursor zoomie leap: tucked chest, long hind-leg kick, upright tail."""
     p = Pose()
     ph = (t / 0.44) * TAU
-    arc = math.sin(ph)
-    p.root_y = max(0.0, arc) * 9.5
-    p.root_pitch = 0.16 * math.cos(ph)
-    p.root_squash = 1.0 - 0.04 * abs(arc)
-    p.pelvis = [0.0, 15.2, -8.8]
-    p.chest = [0.0, 17.2, 7.2]
-    p.head = [0.0, 32.8, 11.4]
-    p.head_pitch = -0.10 * math.cos(ph)
-    # Bouncy compact feline gallop
-    f_sw = math.sin(ph)
-    b_sw = math.sin(ph + math.pi * 0.85)
-    p.leg_fl = [-5.8, 3.4 + max(0.0, math.cos(ph)) * 6.8, 7.4 + f_sw * 7.6, 0.12, 1.0]
-    p.leg_fr = [5.8, 3.4 + max(0.0, math.cos(ph + 0.22)) * 6.8, 7.4 + math.sin(ph + 0.22) * 7.6, 0.12, 1.0]
-    p.leg_bl = [-6.4, 3.4 + max(0.0, -math.cos(ph)) * 6.4, -8.0 + b_sw * 7.6, 0.0, 1.0]
-    p.leg_br = [6.4, 3.4 + max(0.0, -math.cos(ph + 0.22)) * 6.4, -8.0 + math.sin(ph + math.pi * 0.85 + 0.22) * 7.6, 0.0, 1.0]
-    p.tail_lift = 0.56
-    p.tail_side = 0.14 * math.sin(ph)
-    p.tail_curl_up = 0.34
-    p.tail_wave = 0.20
+    ext = 0.5 + 0.5 * math.sin(ph)  # 0 = gathered tuck, 1 = full horizontal stretch kick
+    hop = max(0.0, math.sin(ph))
+    p.root_y = hop * 6.5
+    p.root_pitch = 0.08 * math.cos(ph)
+    p.root_squash = 1.0 - 0.04 * ext
+    # Sleeker longer spine curve during the leap
+    p.pelvis = [0.0, lerp(14.5, 13.0, ext), lerp(-7.2, -10.8, ext)]
+    p.chest = [0.0, lerp(16.8, 13.8, ext), lerp(5.4, 7.6, ext)]
+    p.head = [0.0, lerp(33.2, 30.2, ext), lerp(8.6, 12.2, ext)]
+    p.head_pitch = lerp(-0.04, -0.14, ext)
+    # Front paws gather tightly beneath the chest, then scoop lightly forward
+    f_z = lerp(6.8, 11.4, 1.0 - ext * 0.45) + 3.2 * math.sin(ph + 0.5)
+    f_y = 3.2 + max(0.0, math.cos(ph + 0.4)) * 5.2
+    p.leg_fl = [-5.4, f_y, f_z, 0.08, 1.0]
+    p.leg_fr = [5.4, 3.2 + max(0.0, math.cos(ph + 0.65)) * 5.2, f_z - 1.2, 0.08, 1.0]
+    # Hind legs sweep far straight backward like the reference zoomie silhouette!
+    b_z = lerp(-6.8, -25.8, ext)
+    b_y = lerp(3.4, 6.4, ext) + max(0.0, -math.cos(ph)) * 1.8
+    p.leg_bl = [-5.4, b_y, b_z, 0.0, 1.0]
+    p.leg_br = [5.4, b_y - 0.5, b_z + 2.2, 0.0, 1.0]
+    # Tall slender flag tail sweeping straight up with a soft forward curve
+    p.tail_lift = 1.28 + 0.08 * ext
+    p.tail_side = 0.06 * math.sin(ph)
+    p.tail_curl_up = 0.16 + 0.08 * (1.0 - ext)
+    p.tail_wave = 0.14
     p.tail_phase = ph
     p.tail_ground = False
-    p.shadow_scale = 1.0 - p.root_y * 0.018
-    p.shadow_alpha = 1.0 - p.root_y * 0.024
-    p.ear_l_pitch = -0.22
-    p.ear_r_pitch = -0.22
+    p.shadow_scale = 1.05 - p.root_y * 0.015
+    p.shadow_alpha = 1.0 - p.root_y * 0.022
+    p.ear_l_pitch = -0.18
+    p.ear_r_pitch = -0.18
     p.active_paw = "center"
     return p
 

@@ -239,7 +239,9 @@ vec3 mapScene(vec3 wp, out vec3 outBodyLocal, out vec3 outHeadLocal, out float o
     float dBL = sdRoundCone(p, shBL, uLegBL.xyz, 5.5, 3.6);
     float dBR = sdRoundCone(p, shBR, uLegBR.xyz, 5.5, 3.6);
 
-    // Cute tiny forward-curved rounded toe-tip booties on grounded paws!
+    // Cute tiny rounded toe-tip booties: point forward when grounded, sweep cleanly backward during hind-leg kicks!
+    float kickBL = smoothstep(uPelvis.z - 1.5, uPelvis.z - 8.5, uLegBL.z);
+    float kickBR = smoothstep(uPelvis.z - 1.5, uPelvis.z - 8.5, uLegBR.z);
     if (uLegFL.w < 0.35) {
         float b = 1.0 - smoothstep(0.0, 0.35, uLegFL.w);
         float dToe = sdEllipsoid(p - (uLegFL.xyz + vec3(0.0, -0.35, 1.8 * b)), vec3(3.3, 2.6, 3.5));
@@ -250,8 +252,8 @@ vec3 mapScene(vec3 wp, out vec3 outBodyLocal, out vec3 outHeadLocal, out float o
         float dToe = sdEllipsoid(p - (uLegFR.xyz + vec3(0.0, -0.35, 1.8 * b)), vec3(3.3, 2.6, 3.5));
         dFR = smin(dFR, dToe, 2.2);
     }
-    dBL = smin(dBL, sdEllipsoid(p - (uLegBL.xyz + vec3(0.0, -0.35, 1.5)), vec3(3.4, 2.6, 3.4)), 2.2);
-    dBR = smin(dBR, sdEllipsoid(p - (uLegBR.xyz + vec3(0.0, -0.35, 1.5)), vec3(3.4, 2.6, 3.4)), 2.2);
+    dBL = smin(dBL, sdEllipsoid(p - (uLegBL.xyz + vec3(0.0, -0.30, mix(1.5, -1.8, kickBL))), vec3(3.2, 2.5, mix(3.4, 3.9, kickBL))), 1.9);
+    dBR = smin(dBR, sdEllipsoid(p - (uLegBR.xyz + vec3(0.0, -0.30, mix(1.5, -1.8, kickBR))), vec3(3.2, 2.5, mix(3.4, 3.9, kickBR))), 1.9);
 
     float dFront = min(dFL, dFR);
     float legCrease = smoothstep(0.90, 0.08, abs(dFront - dPel)) *
@@ -261,8 +263,8 @@ vec3 mapScene(vec3 wp, out vec3 outBodyLocal, out vec3 outHeadLocal, out float o
 
     dBody = smin(dBody, dFL, 3.0);
     dBody = smin(dBody, dFR, 3.0);
-    dBody = smin(dBody, dBL, 3.2);
-    dBody = smin(dBody, dBR, 3.2);
+    dBody = smin(dBody, dBL, mix(3.2, 1.9, kickBL));
+    dBody = smin(dBody, dBR, mix(3.2, 1.9, kickBR));
 
     // 5. Sleek graceful upward-curving plush tail
     float dTail = 1e5;
