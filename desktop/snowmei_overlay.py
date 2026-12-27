@@ -583,10 +583,24 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
 
         locked = self.clip in ("pawLeft", "pawRight", "pawBoth", "meow", "purr360", "spinFall", "lieDown", "wakeUp", "roll", "rollUp")
 
-        # Wake up immediately if cursor moves while napping or lying down
-        if self.clip in ("sleep", "lieDown") and moved > 2.5:
-            self.trigger_clip("wakeUp", with_sound=True)
-            locked = True
+        # Wake up immediately on cursor motion: for a real move, spring straight into
+        # blended pursuit instead of waiting 2.8s in place for the yawn clip to finish.
+        if self.clip in ("sleep", "lieDown") and (moved > 2.5 or dist > 14.0):
+            self.idle_sec = 0.0
+            self.next_flourish_at = self.rng.uniform(7.5, 12.0)
+            self._play_snd("yawn", 0.8)
+            if moves.get("walk_run", True) and (dist > 14.0 or self.ema_speed > 65.0):
+                next_gait = "run" if (self.ema_speed > 780.0 or dist > 140.0 or self.dragging) else "walk"
+                self._set_clip(next_gait, 0.0)
+                locked = False
+            else:
+                self.trigger_clip("wakeUp", with_sound=False)
+                locked = True
+        elif self.clip == "wakeUp" and moves.get("walk_run", True) and (dist > 18.0 or self.ema_speed > 75.0):
+            self.idle_sec = 0.0
+            next_gait = "run" if (self.ema_speed > 780.0 or dist > 140.0 or self.dragging) else "walk"
+            self._set_clip(next_gait, 0.0)
+            locked = False
 
         def _switch_gait(target: str) -> None:
             if self.clip == target:
