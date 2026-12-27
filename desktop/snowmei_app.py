@@ -8,6 +8,7 @@ one-click Start/Stop/Pause/Trigger buttons synced live with the desktop overlay.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import signal
@@ -59,6 +60,9 @@ class SnowmeiAppWindow(Gtk.ApplicationWindow):
         self.preview_clip = "idle"
         self.preview_t = 0.0
         self.last_tick = time.monotonic()
+        self._preview_closed = False
+        self._preview_renderer = None
+        self._preview_buffer = None
 
         root = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=18)
         root.set_margin_top(18)
@@ -243,6 +247,15 @@ class SnowmeiAppWindow(Gtk.ApplicationWindow):
 
         form.append(self._slider_row("Sleep after (s)", 6, 120, 2, int(self.cfg["idle_sleep_sec"]), lambda v: self._set("idle_sleep_sec", float(v))))
 
+        self.connect("unrealize", self._on_preview_close)
+        self.connect("destroy", self._on_preview_close)
+        try:
+            from snowmei_gl3d import SnowmeiGL3DRenderer
+
+            self._preview_renderer = SnowmeiGL3DRenderer(320, 320)
+        except Exception as exc:
+            print(f"[snowmei-app] GL3D preview unavailable, using Cairo: {exc}", file=sys.stderr)
+
         GLib.timeout_add(33, self.on_tick)
         GLib.timeout_add(1000, self.refresh_status)
         self.refresh_status()
@@ -332,6 +345,8 @@ class SnowmeiAppWindow(Gtk.ApplicationWindow):
         self.refresh_status()
 
     def refresh_status(self) -> bool:
+        if self._preview_closed:
+            return False
         st = ctl_send("status")
         if st and st.get("ok"):
             state_txt = "Paused" if st.get("paused") else f"Running ({st.get('clip')})"
@@ -344,6 +359,8 @@ class SnowmeiAppWindow(Gtk.ApplicationWindow):
         return True
 
     def on_tick(self) -> bool:
+        if self._preview_closed:
+            return False
         now = time.monotonic()
         dt = min(0.06, max(0.001, now - self.last_tick))
         self.last_tick = now
@@ -357,24 +374,81 @@ class SnowmeiAppWindow(Gtk.ApplicationWindow):
         self.preview.queue_draw()
         return True
 
+    def _close_preview_renderer(self) -> None:
+        renderer = self._preview_renderer
+        self._preview_renderer = None
+        self._preview_buffer = None
+        if renderer is not None:
+            # The renderer's close() needs pointer-sized EGL handles on 64-bit systems.
+            renderer._egl.eglDestroyContext.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            renderer._egl.eglDestroySurface.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            renderer._egl.eglTerminate.argtypes = [ctypes.c_void_p]
+            renderer.close()
+
+    def _on_preview_close(self, _window: Gtk.Window) -> None:
+        self._preview_closed = True
+        self._close_preview_renderer()
+
     def on_draw_preview(self, _area: Gtk.DrawingArea, cr: cairo.Context, w: int, h: int) -> None:
         cr.set_source_rgb(0.92, 0.92, 0.915)
         cr.paint()
         clip_def = rig.CLIPS.get(self.preview_clip, rig.CLIPS["idle"])
         pose = clip_def["pose"](self.preview_t)
         yaw = -0.85 if self.preview_clip in ("walk", "run", "stretch", "roll", "rollUp") else -0.16
+        cx, cy = w * 0.5, h * 0.74
+        draw_size = min(w, h)
+        scale = draw_size / 136.0
+        coat_id = str(self.cfg.get("coat", "snowmei"))
+        mode = str(self.cfg.get("mode", "lit"))
+        sticker = bool(self.cfg.get("sticker", True))
+        show_bones = bool(self.cfg.get("show_bones", False))
+
+        renderer = self._preview_renderer
+        if renderer is not None:
+            try:
+                # Keep a fresh, writable buffer alive for each Cairo surface.
+                self._preview_buffer = renderer.render_bgra_premul(
+                    pose=pose, yaw=yaw, coat_id=coat_id, mode=mode, sticker=sticker,
+                    frame_scale=1.12, time_s=self.preview_t,
+                )
+                surface = cairo.ImageSurface.create_for_data(
+                    self._preview_buffer, cairo.FORMAT_ARGB32,
+                    renderer.width, renderer.height, renderer.width * 4,
+                )
+            except Exception as exc:
+                print(f"[snowmei-app] GL3D preview failed, using Cairo: {exc}", file=sys.stderr)
+                self._close_preview_renderer()
+            else:
+                cr.save()
+                cr.translate(cx - draw_size * 0.5, cy - draw_size * 0.65)
+                cr.scale(draw_size / renderer.width, draw_size / renderer.height)
+                cr.set_source_surface(surface, 0, 0)
+                cr.paint()
+                cr.restore()
+
+                coat = rig.COAT_BY_ID.get(coat_id, rig.COATS[0])
+
+                def project(pt: tuple[float, float, float]) -> tuple[float, float, float, float]:
+                    return rig._proj(rig._apply_root(pt, pose), cx, cy, scale, yaw)
+
+                if show_bones:
+                    tail = [(project((x, y, z)), r, f) for x, y, z, r, f in rig._compute_tail(pose, coat)]
+                    rig._draw_bones(cr, pose, tail, project)
+                rig._draw_fx(cr, pose, coat, cx, cy, scale, project)
+                return
+
         rig.draw_cat(
             cr,
-            cx=w * 0.5,
-            cy=h * 0.74,
-            scale=min(w, h) / 136.0,
+            cx=cx,
+            cy=cy,
+            scale=scale,
             yaw=yaw,
             pose=pose,
-            coat_id=str(self.cfg.get("coat", "snowmei")),
-            mode=str(self.cfg.get("mode", "lit")),
-            sticker=bool(self.cfg.get("sticker", True)),
+            coat_id=coat_id,
+            mode=mode,
+            sticker=sticker,
             shadow=True,
-            show_bones=bool(self.cfg.get("show_bones", False)),
+            show_bones=show_bones,
             disc=True,
         )
 

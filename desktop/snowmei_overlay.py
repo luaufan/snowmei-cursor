@@ -73,6 +73,36 @@ from snowmei_audio import SnowmeiAudio
 from snowmei_config import CONFIG_PATH, CTL_SOCKET, config_mtime, load_config, save_config
 
 
+SWAT_CLIPS = ("pawLeft", "pawRight", "pawBoth")
+
+
+def _gl3d_pose_key(pose: rig.Pose, yaw: float, clip_t: float) -> tuple:
+    # Quantize the visible shader inputs, not the animation clock. Slow breathing
+    # and tail motion can reuse a frame while fast poses still update every draw.
+    joints = (pose.pelvis, pose.chest, pose.head, pose.leg_fl, pose.leg_fr, pose.leg_bl, pose.leg_br)
+    positions = (pose.root_x, pose.root_y, pose.root_z, *(v for joint in joints for v in joint[:3]))
+    angles = (
+        math.remainder(yaw, math.tau), pose.root_yaw, pose.root_pitch, pose.root_roll,
+        pose.head_yaw, pose.head_pitch, pose.head_roll, pose.tail_lift, pose.tail_side,
+        pose.tail_curl_up, pose.tail_curl_side,
+    )
+    details = (
+        pose.root_squash, pose.tail_wave, *(leg[3] for leg in joints[3:]),
+        pose.eye_open, pose.eye_happy, pose.eye_dizzy, pose.mouth_open, pose.eye_look_x, pose.eye_look_y,
+    )
+    return (
+        tuple(round(v * 2) for v in positions),
+        tuple(round(v * 50) for v in angles),
+        tuple(round(v * 50) for v in details),
+        round(pose.tail_phase * 6) if pose.tail_wave else 0,
+        pose.tail_ground,
+        # Keep discrete shader switches and the time-driven dizzy spirals exact.
+        pose.eye_open > 0.14, pose.eye_happy > 0.45, pose.mouth_open > 0.12,
+        tuple((leg[3] > 0.18, leg[3] < 0.35) for leg in joints[3:5]),
+        clip_t if pose.eye_dizzy > 0.25 else None,
+    )
+
+
 def find_live_fht_socket() -> Optional[str]:
     candidates: list[str] = []
     env_sock = os.environ.get("FHTC_SOCKET_PATH")
@@ -265,7 +295,8 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
         # Real-time RTX 3050 3D SDF raymarcher (falls back to Cairo only if EGL unavailable)
         self.gl3d = None
         self._gl3d_size = 0
-        self._gl3d_buf = None
+        self._gl3d_surface: Optional[cairo.ImageSurface] = None
+        self._gl3d_key: Optional[tuple] = None
         if not getattr(cli_args, "cairo_fallback", False):
             try:
                 from snowmei_gl3d import SnowmeiGL3DRenderer
@@ -360,16 +391,20 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
         return {"ok": False, "error": f"unknown cmd: {cmd}"}
 
     def _set_paused(self, paused: bool) -> bool:
+        was_paused = bool(self.cfg.get("paused"))
         self.cfg["paused"] = paused
         save_config(self.cfg)
         self.cfg_mtime = config_mtime()
-        self.area.queue_draw()
+        if paused != was_paused:
+            self.area.queue_draw()
         return False
 
     def _reload_config(self) -> bool:
+        was_paused = bool(self.cfg.get("paused"))
         self.cfg = load_config()
         self.cfg_mtime = config_mtime()
-        self.area.queue_draw()
+        if not was_paused or not self.cfg.get("paused"):
+            self.area.queue_draw()
         return False
 
     def _play_snd(self, name: str, min_gap: float = 0.09) -> None:
@@ -399,6 +434,9 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
     def trigger_clip(self, clip_id: str, with_sound: bool = True, reset_idle: bool = True) -> bool:
         if clip_id not in rig.CLIPS:
             return False
+        if clip_id in SWAT_CLIPS:
+            self.orbit_settling = False
+            self.stop_hold = 0.0
         self._set_clip(clip_id, 0.0)
         if reset_idle and clip_id not in ("sleep", "lieDown"):
             self.idle_sec = 0.0
@@ -406,7 +444,7 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
         if with_sound:
             if clip_id == "meow":
                 self._play_snd("meow", 0.25)
-            elif clip_id in ("pawLeft", "pawRight", "pawBoth"):
+            elif clip_id in SWAT_CLIPS:
                 self._play_snd("swat", 0.08)
             elif clip_id == "purr360":
                 self._play_snd("purr", 1.2)
@@ -473,9 +511,9 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
 
         if self.cfg.get("paused"):
             # Still drain pointer events so nothing piles up
-            if self.listener:
-                self.listener.drain()
-            self.area.queue_draw()
+            if self.listener and "left_up" in self.listener.drain():
+                self.left_down_at = 0.0
+                self.dragging = False
             return True
 
         # Update cursor coordinates from fht-compositor IPC (~0.12 ms)
@@ -554,6 +592,12 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
         self.ema_vy += ((cur_dy / max(dt, 1e-3)) - self.ema_vy) * vel_k
         self.ema_speed = math.hypot(self.ema_vx, self.ema_vy)
 
+        # Let slow renewed motion interrupt the sideways walk before gait selection.
+        if self.orbit_settling and (moved > 1.5 or anchor_mode != "paw"):
+            self.orbit_settling = False
+            self.idle_sec = 0.0
+            self.stop_hold = 0.0
+
         if anchor_mode == "paw":
             if self.ema_speed > 55.0:
                 # Trail behind the moving cursor with a slight upward lift (moving right -> top-left!)
@@ -565,7 +609,7 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
                 self.orbit_settling = False
                 cur_rad = move_rad
             else:
-                cur_rad = move_rad if self.orbit_settling else rig.lerp(move_rad, rest_rad, rig.clamp(self.idle_sec / 0.6, 0.0, 1.0))
+                cur_rad = rest_rad if self.orbit_settling else rig.lerp(move_rad, rest_rad, rig.clamp(self.idle_sec / 0.6, 0.0, 1.0))
             tx = rig.clamp(self.cursor_x + math.cos(self.orbit_angle) * cur_rad, 28.0, self.out_w - 28.0)
             ty = rig.clamp(self.cursor_y + math.sin(self.orbit_angle) * cur_rad, 54.0, self.out_h - 12.0)
         else:
@@ -581,7 +625,7 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
         dy = ty - self.cat_y
         dist = math.hypot(dx, dy)
 
-        locked = self.clip in ("pawLeft", "pawRight", "pawBoth", "meow", "purr360", "spinFall", "lieDown", "wakeUp", "roll", "rollUp")
+        locked = self.clip in (*SWAT_CLIPS, "meow", "purr360", "spinFall", "lieDown", "wakeUp", "roll", "rollUp")
 
         # Wake up immediately on cursor motion: for a real move, spring straight into
         # blended pursuit instead of waiting 2.8s in place for the yawn clip to finish.
@@ -663,10 +707,12 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
                         # Stay facing straight at the click dot while walking sideways in a 3D semicircle!
                         face_dot = math.atan2(self.cursor_x - self.cat_x, self.cursor_y - self.cat_y)
                         self.cat_yaw = _lerp_angle(self.cat_yaw, face_dot, 1.0 - math.exp(-9.0 * dt))
-                        if abs(_upper_angle_diff(self.orbit_angle, rest_angle)) <= 0.06:
+                        if step == ang_diff:
                             self.orbit_angle = rest_angle
-                            self.orbit_settling = False
-                            self._set_clip("idle", 0.0)
+                            if math.hypot(tx - self.cat_x, ty - self.cat_y) <= 3.2:
+                                self.orbit_settling = False
+                                self.stop_hold = 0.0
+                                self._set_clip("idle", 0.0)
                 elif moving:
                     self.stop_hold += dt
                     self.cat_x += dx * alpha
@@ -696,8 +742,10 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
             # Dizzy (spinFall) & nap/purr states STAY COMPLETELY STILL until recovery!
             if self.clip == "spinFall":
                 self.shake_samples.clear()
-            elif self.clip in ("pawLeft", "pawRight", "pawBoth", "meow"):
+            elif self.clip in (*SWAT_CLIPS, "meow"):
                 if anchor_mode == "paw":
+                    self.cat_x += dx * (1.0 - math.exp(-26.0 * dt))
+                    self.cat_y += dy * (1.0 - math.exp(-26.0 * dt))
                     aim_x, aim_y = (
                         self.swat_screen
                         if (self.clip != "meow" and self.swat_screen is not None)
@@ -710,9 +758,6 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
                 else:
                     rest_yaw = 0.0
                 self.cat_yaw = _lerp_angle(self.cat_yaw, rest_yaw, 1.0 - math.exp(-28.0 * dt))
-                if anchor_mode == "paw":
-                    self.cat_x += dx * (1.0 - math.exp(-26.0 * dt))
-                    self.cat_y += dy * (1.0 - math.exp(-26.0 * dt))
 
         # Age fading click markers
         for i in range(len(self.click_markers) - 1, -1, -1):
@@ -724,11 +769,7 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
         return True
 
     def on_draw(self, _area: Gtk.DrawingArea, cr: cairo.Context, _w: int, _h: int) -> None:
-        cr.set_operator(cairo.OPERATOR_SOURCE)
-        cr.set_source_rgba(0, 0, 0, 0)
-        cr.paint()
-        cr.set_operator(cairo.OPERATOR_OVER)
-
+        # GTK4 snapshots each draw into a fresh transparent node.
         if self.cfg.get("paused"):
             return
 
@@ -766,7 +807,7 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
         scale = float(self.cfg.get("size", 108)) / 82.0
         clip_def = rig.CLIPS.get(self.clip, rig.CLIPS["idle"])
         pose = clip_def["pose"](self.clip_t)
-        if self.clip in ("pawLeft", "pawRight", "pawBoth") and self.swat_screen is not None:
+        if self.clip in SWAT_CLIPS and self.swat_screen is not None:
             sdx = self.swat_screen[0] - self.cat_x
             sdy = self.swat_screen[1] - self.cat_y
             local_tgt = rig.screen_to_local_paw(sdx, sdy, scale, self.cat_yaw, y_target=4.0)
@@ -784,32 +825,39 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
         if self._blend_from is not None and self._blend_dur > 0.0:
             blend_a = rig.smooth(self._blend_t / self._blend_dur)
             pose = rig.blend_pose(self._blend_from, pose, blend_a)
-        self._last_pose = rig.clone_pose(pose)
-
         if self.gl3d is not None:
             mode = str(self.cfg.get("mode", "lit"))
             sticker = bool(self.cfg.get("sticker", True))
             coat_id = str(self.cfg.get("coat", "snowmei"))
-            bgra = self.gl3d.render_bgra_premul(
-                pose=pose,
-                yaw=self.cat_yaw,
-                coat_id=coat_id,
-                mode=mode,
-                sticker=sticker,
-                frame_scale=1.12,
-                time_s=self.clip_t,
-            )
-            self._gl3d_buf = bgra
-            surf = cairo.ImageSurface.create_for_data(
-                bgra, cairo.FORMAT_ARGB32, self._gl3d_size, self._gl3d_size, self._gl3d_size * 4
-            )
+            # Markers, sprite position, and FX are composited live; they don't
+            # invalidate the sprite unless the resulting pose (e.g. gaze) changes.
+            key = (self.clip, coat_id, mode, sticker, _gl3d_pose_key(pose, self.cat_yaw, self.clip_t))
+            if self._gl3d_surface is None:
+                self._gl3d_surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, self._gl3d_size, self._gl3d_size)
+            surf = self._gl3d_surface
+            if key != self._gl3d_key:
+                bgra = self.gl3d.render_bgra_premul(
+                    pose=pose,
+                    yaw=self.cat_yaw,
+                    coat_id=coat_id,
+                    mode=mode,
+                    sticker=sticker,
+                    frame_scale=1.12,
+                    time_s=self.clip_t,
+                )
+                surf.flush()
+                memoryview(surf.get_data()).cast("B")[:] = memoryview(bgra).cast("B")
+                surf.mark_dirty()
+                self._gl3d_key = key
+                self._last_pose = rig.clone_pose(pose)
             # Align GL3D ground plane smoothly with (cat_x, cat_y)!
             draw_sz = float(self.cfg.get("size", 108)) * 1.48
             cr.save()
             cr.translate(self.cat_x - draw_sz * 0.5, self.cat_y - draw_sz * 0.65)
             cr.scale(draw_sz / self._gl3d_size, draw_sz / self._gl3d_size)
             cr.set_source_surface(surf, 0, 0)
-            cr.paint()
+            cr.rectangle(0, 0, self._gl3d_size, self._gl3d_size)
+            cr.fill()
             cr.restore()
 
             # Draw crisp FX overlays (Zzz, hearts, stars, meow arc, impact rays, loading ring)
@@ -818,6 +866,7 @@ class SnowmeiOverlayWindow(Gtk.ApplicationWindow):
                 return rig._proj(rig._apply_root(pt, pose), self.cat_x, self.cat_y, scale, self.cat_yaw)
             rig._draw_fx(cr, pose, coat, self.cat_x, self.cat_y, scale, WP)
         else:
+            self._last_pose = rig.clone_pose(pose)
             rig.draw_cat(
                 cr,
                 cx=self.cat_x,

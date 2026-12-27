@@ -157,14 +157,12 @@ float sdCapsule(vec3 p, vec3 a, vec3 b, float r) {
     return length(pa - ba * h) - r;
 }
 
-// Compute paw-local orientation so chunky black toe beans always face outward from raised paw!
+// Keep grounded booties level and tip raised pads toward the viewer-facing side.
 void pawBasis(vec3 paw, vec3 shoulder, float showPad, out vec3 fwd, out vec3 up, out vec3 right) {
     vec3 limbDir = normalize(paw - shoulder + vec3(0.0, 0.0, 0.001));
-    // Blend from downward pad (standing) to forward-facing pad (*paws at you*!)
-    fwd = normalize(mix(vec3(0.0, -0.35, 0.94), limbDir, 0.35 * (1.0 - showPad)));
-    vec3 refUp = abs(fwd.y) > 0.92 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
-    right = normalize(cross(refUp, fwd));
-    up = normalize(cross(fwd, right));
+    fwd = normalize(vec3(0.0, 0.0, 1.0) + showPad * (vec3(0.0, 0.22, 0.0) + 0.14 * limbDir));
+    right = normalize(cross(vec3(0.0, 1.0, 0.0), fwd));
+    up = cross(fwd, right);
 }
 
 // Global scene SDF returning vec3(distance, materialId, tailParamS)
@@ -176,42 +174,49 @@ vec3 mapScene(vec3 wp, out vec3 outBodyLocal, out vec3 outHeadLocal, out float o
     vec3 p = rp + vec3(0.0, 14.0, 0.0);
     outBodyLocal = p;
 
-    // 1. Compact, cozy Cat-Cursor pear torso (low soft belly, seamless chest -> rump!)
-    float dPel = sdEllipsoid(p - uPelvis, vec3(10.8, 9.6, 10.6));
-    float dCh  = sdEllipsoid(p - uChest,  vec3(9.4,  8.8,  9.5));
-    float dTorso = sdRoundCone(p, uPelvis, uChest, 9.6, 8.6);
-    dTorso = smin(dTorso, dPel, 5.4);
-    dTorso = smin(dTorso, dCh, 5.0);
-    // Soft seamless collar flowing right from chest up into head
-    float dNeck = sdRoundCone(p, uChest + vec3(0.0, 2.2, 0.2), uHead - vec3(0.0, 5.2, 0.2), 8.2, 8.6);
-    dTorso = smin(dTorso, dNeck, 5.6);
+    // 1. Low belly bridge with a full rump and a narrower chest.
+    float dPel = sdEllipsoid(p - uPelvis, vec3(11.15, 10.05, 10.75));
+    float dCh = sdEllipsoid(p - uChest, vec3(9.25, 9.55, 9.6));
+    vec3 bellyDrop = vec3(0.0, 1.0, 0.0);
+    float dTorso = sdRoundCone(p, uPelvis - bellyDrop, uChest - bellyDrop, 9.1, 8.35);
+    dTorso = smin(dTorso, dPel, 3.8);
+    dTorso = smin(dTorso, dCh, 3.6);
+    float dNeck = sdRoundCone(p, uChest + vec3(0.0, 0.5, -0.2), uHead + vec3(0.0, -5.7, -0.7), 7.6, 6.8);
+    dTorso = smin(dTorso, dNeck, 3.8);
 
     // 2. Cute cozy stylized feline head (clean smooth cheeks, gentle muzzle)
     vec3 hp = uHeadRot * (p - uHead);
     outHeadLocal = hp;
-    float dCranium = sdEllipsoid(hp - vec3(0.0, 0.5, 0.0), vec3(13.8, 12.0, 12.4));
+    float dCranium = sdEllipsoid(hp - vec3(0.0, 0.5, 0.0), vec3(13.5, 11.6, 12.2));
     vec3 hpm = vec3(abs(hp.x), hp.y, hp.z);
-    float dCheek = sdEllipsoid(hpm - vec3(7.0, -2.8, 2.4), vec3(6.6, 5.4, 6.6));
-    float dMuzzle = sdEllipsoid(hp - vec3(0.0, -4.2, 8.4), vec3(5.0, 3.8, 4.2));
-    float dChin = sdEllipsoid(hp - vec3(0.0, -7.0, 7.2), vec3(3.6, 2.3, 3.2));
-    float dHead = smin(dCranium, dCheek, 4.4);
-    dHead = smin(dHead, dMuzzle, 3.4);
-    dHead = smin(dHead, dChin, 2.6);
+    float dCheek = sdEllipsoid(hpm - vec3(7.4, -2.55, 2.65), vec3(7.0, 5.7, 7.05));
+    float dMuzzle = sdEllipsoid(hp - vec3(0.0, -4.35, 8.85), vec3(4.65, 3.35, 4.0));
+    float dChin = sdEllipsoid(hp - vec3(0.0, -6.8, 7.55), vec3(3.4, 2.35, 3.35));
+    float dHead = smin(dCranium, dCheek, 4.8);
+    dHead = smin(dHead, dMuzzle, 3.1);
+    dHead = smin(dHead, dChin, 2.8);
 
-    // Very subtle soft eye indent so glassy liquid-black eyes sit flush with skull
-    float sockAmt = clamp(uEyeOpen * (1.0 - uEyeHappy), 0.0, 1.0);
-    if (sockAmt > 0.05) {
-        float dSocket = sdEllipsoid(hpm - vec3(5.4, 0.6, 10.8), vec3(3.9, 3.7, 1.3 * sockAmt));
-        dHead = smax(dHead, -dSocket, 1.6);
+    // Fit the eye and its shallow recess in the same outward-canted frame.
+    float dEyes = 1e5;
+    if (uEyeOpen > 0.14 && uEyeHappy < 0.45) {
+        vec3 q = hpm - vec3(5.75, 1.15, 10.0);
+        const mat2 eyeTurn = mat2(0.96, 0.28, -0.28, 0.96);
+        q.xz = eyeTurn * q.xz;
+        float eyeR = 4.15 * uEyeScale;
+        float eyeH = eyeR * 0.94 * clamp(uEyeOpen, 0.18, 1.0);
+        float reveal = smoothstep(0.14, 0.60, uEyeOpen) * (1.0 - smoothstep(0.30, 0.45, uEyeHappy));
+        float dSocket = sdEllipsoid(q - vec3(0.0, 0.0, 1.85), vec3(eyeR + 0.26, eyeH + 0.23, 1.2));
+        dHead = mix(dHead, smax(dHead, -dSocket, 0.65), reveal);
+        dEyes = sdEllipsoid(q - vec3(0.0, 0.0, -1.8 * (1.0 - reveal)), vec3(eyeR, eyeH, 1.78 * uEyeScale));
     }
 
     // 3. Cute sculpted ears (Snowmei round / pointy / Scottish fold)
     float dEar;
     float dEarCup;
     if (uEarStyle < 0.5) {
-        dEar = sdRoundCone(hpm, vec3(8.0, 8.2, -0.8), vec3(10.0, 14.0, -0.4), 5.2, 3.7);
-        dEarCup = sdEllipsoid(hpm - vec3(9.5, 11.7, 2.0), vec3(2.6, 2.7, 1.5));
-        dEar = smax(dEar, -dEarCup, 0.9);
+        dEar = sdEllipsoid(hpm - vec3(9.75, 12.05, -0.65), vec3(4.4, 4.1, 3.6));
+        dEarCup = sdEllipsoid(hpm - vec3(9.55, 11.8, 2.75), vec3(2.7, 2.65, 1.55));
+        dEar = smax(dEar, -dEarCup, 0.75);
     } else if (uEarStyle < 1.5) {
         dEar = sdRoundCone(hpm, vec3(7.6, 8.5, -0.8), vec3(10.8, 21.0, -0.4), 5.4, 1.35);
         dEarCup = sdRoundCone(hpm, vec3(8.4, 10.0, 2.0), vec3(10.5, 18.2, 1.0), 2.5, 0.65);
@@ -220,61 +225,81 @@ vec3 mapScene(vec3 wp, out vec3 outBodyLocal, out vec3 outHeadLocal, out float o
         dEar = sdEllipsoid(hpm - vec3(10.2, 9.0, 1.8), vec3(5.2, 3.5, 3.8));
         dEarCup = 99.0;
     }
-    dHead = smin(dEar, dHead, 2.8);
+    dHead = smin(dEar, dHead, uEarStyle < 0.5 ? 3.4 : 2.8);
 
     // Subtle graphic chin-to-chest separation curve (matches Cat Cursor clean minimalism!)
-    float headCrease = smoothstep(0.95, 0.08, abs(dHead - dTorso)) *
+    float headCrease = (1.0 - smoothstep(0.08, 0.85, abs(dHead - dTorso))) *
                        smoothstep(-2.0, 5.5, hp.z) *
-                       smoothstep(3.0, -6.5, hp.y);
-    float dBody = smin(dTorso, dHead, 3.0);
+                       (1.0 - smoothstep(-6.5, 3.0, hp.y));
+    float dBody = smin(dTorso, dHead, 4.1);
 
-    // 4. Short, stubby, gently rounded kitten paws tucked right beneath the body (NO protruding knees!)
-    vec3 shFL = uChest + vec3(-5.0, -2.8, 0.8);
-    vec3 shFR = uChest + vec3( 5.0, -2.8, 0.8);
-    vec3 shBL = uPelvis + vec3(-5.4, -2.6, -0.4);
-    vec3 shBR = uPelvis + vec3( 5.4, -2.6, -0.4);
+    // 4. Start each knee-free taper inside the torso. Shape the fore bootie
+    // and its raised pads in one frame so the beans follow its curved face.
+    float dFront = 1e5;
+    float dBeans = 1e5;
+    for (int i = 0; i < 2; i++) {
+        vec4 paw = i == 0 ? uLegFL : uLegFR;
+        vec3 shoulder = uChest + vec3(i == 0 ? -4.6 : 4.6, -3.5, 0.65);
+        vec3 lp = p - paw.xyz;
+        if (paw.w > 0.0) {
+            vec3 fwd, up, right;
+            pawBasis(paw.xyz, shoulder, paw.w, fwd, up, right);
+            lp = vec3(dot(lp, right), dot(lp, up), dot(lp, fwd));
+        }
+        float raised = smoothstep(0.16, 0.85, paw.w);
+        vec3 bootCenter = vec3(0.0, mix(-0.3, 0.0, raised), mix(1.2, 0.65, raised));
+        vec3 bootR = mix(vec3(3.3, 2.55, 3.6), vec3(3.75, 3.55, 3.45), raised);
+        float dLeg = sdRoundCone(p, shoulder, paw.xyz, 4.5, mix(3.05, 3.2, raised));
+        dLeg = smin(dLeg, sdEllipsoid(lp - bootCenter, bootR), 1.55);
+        dFront = min(dFront, dLeg);
+        dBody = smin(dBody, dLeg, 3.55);
 
-    float dFL = sdRoundCone(p, shFL, uLegFL.xyz, 4.9, 3.5 + 1.2 * uLegFL.w);
-    float dFR = sdRoundCone(p, shFR, uLegFR.xyz, 4.9, 3.5 + 1.2 * uLegFR.w);
-    float dBL = sdRoundCone(p, shBL, uLegBL.xyz, 5.5, 3.6);
-    float dBR = sdRoundCone(p, shBR, uLegBR.xyz, 5.5, 3.6);
-
-    // Cute tiny rounded toe-tip booties: point forward when grounded, sweep cleanly backward during hind-leg kicks!
-    float kickBL = smoothstep(uPelvis.z - 1.5, uPelvis.z - 8.5, uLegBL.z);
-    float kickBR = smoothstep(uPelvis.z - 1.5, uPelvis.z - 8.5, uLegBR.z);
-    if (uLegFL.w < 0.35) {
-        float b = 1.0 - smoothstep(0.0, 0.35, uLegFL.w);
-        float dToe = sdEllipsoid(p - (uLegFL.xyz + vec3(0.0, -0.35, 1.8 * b)), vec3(3.3, 2.6, 3.5));
-        dFL = smin(dFL, dToe, 2.2);
+        if (raised > 0.0) {
+            vec3 padP = lp - bootCenter;
+            padP.x = abs(padP.x);
+            // Project each pad center onto the front of the bootie before embossing it.
+            const vec2 inner = vec2(0.23, 0.47);
+            const vec2 outer = vec2(0.56, 0.24);
+            vec2 mainXY = vec2(0.0, -1.05);
+            float mainY = mainXY.y / bootR.y;
+            vec3 padZ = bootR.z * sqrt(1.0 - vec3(mainY * mainY, dot(inner, inner), dot(outer, outer)))
+                      - mix(1.0, 0.24, raised);
+            float dMain = sdEllipsoid(padP - vec3(mainXY, padZ.x), vec3(2.0, 1.35, 0.77));
+            float dInner = sdEllipsoid(padP - vec3(inner * bootR.xy, padZ.y), vec3(0.69, 0.93, 0.65));
+            float dOuter = sdEllipsoid(padP - vec3(outer * bootR.xy, padZ.z), vec3(0.68, 0.82, 0.65));
+            dBeans = min(dBeans, min(dMain, min(dInner, dOuter)));
+        }
     }
-    if (uLegFR.w < 0.35) {
-        float b = 1.0 - smoothstep(0.0, 0.35, uLegFR.w);
-        float dToe = sdEllipsoid(p - (uLegFR.xyz + vec3(0.0, -0.35, 1.8 * b)), vec3(3.3, 2.6, 3.5));
-        dFR = smin(dFR, dToe, 2.2);
-    }
+
+    vec3 shBL = uPelvis + vec3(-5.0, -3.05, -0.4);
+    vec3 shBR = uPelvis + vec3( 5.0, -3.05, -0.4);
+    float dBL = sdRoundCone(p, shBL, uLegBL.xyz, 4.95, 3.4);
+    float dBR = sdRoundCone(p, shBR, uLegBR.xyz, 4.95, 3.4);
+    // Reverse the bootie toe offset and extend its length during a hind kick.
+    float kickBL = 1.0 - smoothstep(uPelvis.z - 8.5, uPelvis.z - 1.5, uLegBL.z);
+    float kickBR = 1.0 - smoothstep(uPelvis.z - 8.5, uPelvis.z - 1.5, uLegBR.z);
     dBL = smin(dBL, sdEllipsoid(p - (uLegBL.xyz + vec3(0.0, -0.30, mix(1.5, -1.8, kickBL))), vec3(3.2, 2.5, mix(3.4, 3.9, kickBL))), 1.9);
     dBR = smin(dBR, sdEllipsoid(p - (uLegBR.xyz + vec3(0.0, -0.30, mix(1.5, -1.8, kickBR))), vec3(3.2, 2.5, mix(3.4, 3.9, kickBR))), 1.9);
 
-    float dFront = min(dFL, dFR);
-    float legCrease = smoothstep(0.90, 0.08, abs(dFront - dPel)) *
-                      smoothstep(16.0, 6.0, p.y) *
+    float legCrease = (1.0 - smoothstep(0.08, 0.90, abs(dFront - dTorso))) *
+                      (1.0 - smoothstep(6.0, 16.0, p.y)) *
                       smoothstep(-2.0, 6.0, p.z);
-    outCrease = max(headCrease * 0.85, legCrease * 0.72);
+    outCrease = max(headCrease * 0.52, legCrease * 0.48);
 
-    dBody = smin(dBody, dFL, 3.0);
-    dBody = smin(dBody, dFR, 3.0);
-    dBody = smin(dBody, dBL, mix(3.2, 1.9, kickBL));
-    dBody = smin(dBody, dBR, mix(3.2, 1.9, kickBR));
+    dBody = smin(dBody, dBL, mix(3.55, 1.9, kickBL));
+    dBody = smin(dBody, dBR, mix(3.55, 1.9, kickBR));
 
     // 5. Sleek graceful upward-curving plush tail
     float dTail = 1e5;
     float tailS = 0.0;
     float bestTD = 1e5;
+    const float tailR[6] = float[6](3.35, 3.15, 2.95, 2.80, 2.60, 2.35);
+    float tailThick = min(uTailThick, 1.04);
     for (int i = 0; i < 5; i++) {
         float s0 = float(i) / 5.0;
         float s1 = float(i + 1) / 5.0;
-        float r0 = mix(2.8, 3.4, sin(s0 * 2.1)) * min(uTailThick, 1.04);
-        float r1 = mix(2.8, 3.4, sin(s1 * 2.1)) * min(uTailThick, 1.04);
+        float r0 = tailR[i] * tailThick;
+        float r1 = tailR[i + 1] * tailThick;
         vec3 ba = uTail[i + 1] - uTail[i];
         float h = clamp(dot(p - uTail[i], ba) / max(dot(ba, ba), 1e-5), 0.0, 1.0);
         float ds = sdRoundCone(p, uTail[i], uTail[i + 1], r0, r1);
@@ -282,33 +307,23 @@ vec3 mapScene(vec3 wp, out vec3 outBodyLocal, out vec3 outHeadLocal, out float o
             bestTD = ds;
             tailS = mix(s0, s1, h);
         }
-        dTail = smin(dTail, ds, 2.2);
+        dTail = smin(dTail, ds, 1.2);
     }
 
     float matId = MAT_FUR;
     float dMin = dBody;
-    if (dTail < dMin + 0.05) {
-        dMin = smin(dBody, dTail, 2.5);
-        if (dTail < dBody + 0.5) matId = MAT_TAIL;
-    }
+    dMin = smin(dBody, dTail, 3.3);
+    if (dTail < dBody) matId = MAT_TAIL;
 
     // 6. Flush glossy liquid-black Mei Mei eyes (curved cleanly into the skull)
-    if (uEyeOpen > 0.14 && uEyeHappy < 0.45) {
-        float eyeR = 3.65 * uEyeScale;
-        vec3 epL = vec3(-5.4, 0.7, 9.1);
-        vec3 epR = vec3( 5.4, 0.7, 9.1);
-        float dEyeL = sdEllipsoid(hp - epL, vec3(eyeR, eyeR * clamp(uEyeOpen, 0.25, 1.0) * 0.96, eyeR * 0.72));
-        float dEyeR = sdEllipsoid(hp - epR, vec3(eyeR, eyeR * clamp(uEyeOpen, 0.25, 1.0) * 0.96, eyeR * 0.72));
-        float dEyes = min(dEyeL, dEyeR);
-        if (dEyes < dMin) {
-            dMin = dEyes;
-            matId = MAT_EYE;
-        }
+    if (dEyes < dMin) {
+        dMin = dEyes;
+        matId = MAT_EYE;
     }
 
     // 7. Crisp petite feline nose tucked cleanly on muzzle
-    float dNose = sdEllipsoid(hp - vec3(0.0, -3.5, 12.4), vec3(2.05, 1.35, 1.25));
-    dNose = smin(dNose, sdSphere(hp - vec3(0.0, -4.15, 12.3), 0.92), 0.55);
+    float dNose = sdEllipsoid(hp - vec3(0.0, -3.65, 12.65), vec3(1.85, 1.12, 1.05));
+    dNose = smin(dNose, sdSphere(hp - vec3(0.0, -4.22, 12.55), 0.82), 0.52);
     if (dNose < dMin) {
         dMin = dNose;
         matId = MAT_NOSE;
@@ -328,40 +343,9 @@ vec3 mapScene(vec3 wp, out vec3 outBodyLocal, out vec3 outHeadLocal, out float o
         }
     }
 
-    // 9. Cute embossed black toe beans on raised/swatting paws!
-    if (uLegFL.w > 0.18) {
-        vec3 fwd, up, right;
-        pawBasis(uLegFL.xyz, shFL, uLegFL.w, fwd, up, right);
-        vec3 q = p - uLegFL.xyz;
-        vec3 lp = vec3(dot(q, right), dot(q, up), dot(q, fwd));
-        float rPad = 4.6;
-        float dMain = sdEllipsoid(lp - vec3(0.0, -1.0, rPad - 0.55), vec3(2.1, 1.6, 0.95));
-        float dT1 = sdEllipsoid(lp - vec3(-2.1, 0.8, rPad - 1.0), vec3(0.85, 1.15, 0.75));
-        float dT2 = sdEllipsoid(lp - vec3(-0.8, 1.8, rPad - 0.75), vec3(0.85, 1.2, 0.75));
-        float dT3 = sdEllipsoid(lp - vec3( 0.8, 1.8, rPad - 0.75), vec3(0.85, 1.2, 0.75));
-        float dT4 = sdEllipsoid(lp - vec3( 2.1, 0.8, rPad - 1.0), vec3(0.85, 1.15, 0.75));
-        float dBeans = min(dMain, min(min(dT1, dT2), min(dT3, dT4)));
-        if (dBeans < dMin) {
-            dMin = dBeans;
-            matId = MAT_BEAN;
-        }
-    }
-    if (uLegFR.w > 0.18) {
-        vec3 fwd, up, right;
-        pawBasis(uLegFR.xyz, shFR, uLegFR.w, fwd, up, right);
-        vec3 q = p - uLegFR.xyz;
-        vec3 lp = vec3(dot(q, right), dot(q, up), dot(q, fwd));
-        float rPad = 4.6;
-        float dMain = sdEllipsoid(lp - vec3(0.0, -1.0, rPad - 0.55), vec3(2.1, 1.6, 0.95));
-        float dT1 = sdEllipsoid(lp - vec3(-2.1, 0.8, rPad - 1.0), vec3(0.85, 1.15, 0.75));
-        float dT2 = sdEllipsoid(lp - vec3(-0.8, 1.8, rPad - 0.75), vec3(0.85, 1.2, 0.75));
-        float dT3 = sdEllipsoid(lp - vec3( 0.8, 1.8, rPad - 0.75), vec3(0.85, 1.2, 0.75));
-        float dT4 = sdEllipsoid(lp - vec3( 2.1, 0.8, rPad - 1.0), vec3(0.85, 1.15, 0.75));
-        float dBeans = min(dMain, min(min(dT1, dT2), min(dT3, dT4)));
-        if (dBeans < dMin) {
-            dMin = dBeans;
-            matId = MAT_BEAN;
-        }
+    if (dBeans < dMin) {
+        dMin = dBeans;
+        matId = MAT_BEAN;
     }
 
     return vec3(dMin, matId, tailS);
@@ -398,129 +382,223 @@ float calcAO(vec3 wp, vec3 n) {
     return clamp(1.0 - 0.065 * occ, 0.36, 1.0);
 }
 
-// 3D surface rosette pattern (bold 4-spot snow-leopard clusters welded to object-space body!)
-float rosette3D(vec3 bp, vec3 center, float rad) {
-    vec3 q = bp - center;
-    float d = length(q);
-    if (d > rad * 1.9) return 0.0;
-    float dots = 0.0;
-    dots += smoothstep(rad * 0.48, rad * 0.24, length(q - vec3( 0.0,  0.56 * rad,  0.34 * rad)));
-    dots += smoothstep(rad * 0.46, rad * 0.22, length(q - vec3( 0.54 * rad, -0.18 * rad,  0.28 * rad)));
-    dots += smoothstep(rad * 0.48, rad * 0.24, length(q - vec3(-0.46 * rad, -0.34 * rad, -0.26 * rad)));
-    dots += smoothstep(rad * 0.44, rad * 0.22, length(q - vec3( 0.14 * rad,  0.12 * rad, -0.56 * rad)));
-    dots += 0.30 * smoothstep(rad * 0.62, rad * 0.12, d);
-    return clamp(dots, 0.0, 1.0);
+// Clean angular-stamp snow-leopard look-dev (organic brow flecks, open broken-ring rosettes,
+// diagonal dusty-pink ear bowls, off-axis tail spots, and split smile welded in bone-local 3D).
+float lookDisk(vec2 q, vec2 radius, float feather) {
+    return 1.0 - smoothstep(1.0 - feather, 1.0 + feather, length(q / radius));
 }
 
-// Evaluate 100% bone-local 3D surface albedo (ZERO sliding, ZERO fading!)
+vec3 roundEarCupLocal(vec3 hpm) {
+    vec3 q = hpm - vec3(10.0, 12.05, 2.55);
+    return vec3(0.88295 * q.x - 0.46947 * q.z,
+                q.y,
+                0.46947 * q.x + 0.88295 * q.z);
+}
+
+float roundEarOuter(vec3 hpm) {
+    return sdEllipsoid(hpm - vec3(9.75, 12.05, -0.65), vec3(4.4, 4.1, 3.6));
+}
+
+float roundEarCup(vec3 hpm) {
+    return sdEllipsoid(roundEarCupLocal(hpm), vec3(2.55, 2.50, 1.95));
+}
+
+float rosette3D(vec3 local, vec3 axes, vec3 axis, float radius, float turn) {
+    vec3 q = local / axes;
+    float reach = dot(q, q);
+    if (reach < 0.47 || reach > 2.16) return 0.0;
+    vec3 direction = q * inversesqrt(reach);
+    vec3 outward = normalize(axis);
+    if (dot(direction, outward) < 0.75) return 0.0;
+    vec3 across = normalize(cross(vec3(0.0, 1.0, 0.0), outward));
+    vec3 up = cross(outward, across);
+    vec2 uv = vec2(dot(direction, across), dot(direction, up)) / radius;
+    float c = cos(turn), s = sin(turn);
+    uv = mat2(c, s, -s, c) * uv;
+    float mask = lookDisk(uv - vec2(-0.51,  0.35), vec2(0.36, 0.28), 0.21);
+    mask = max(mask, lookDisk(uv - vec2( 0.08,  0.60), vec2(0.31, 0.26), 0.23));
+    mask = max(mask, lookDisk(uv - vec2( 0.60,  0.14), vec2(0.29, 0.33), 0.21));
+    mask = max(mask, lookDisk(uv - vec2( 0.32, -0.50), vec2(0.34, 0.24), 0.25));
+    mask = max(mask, lookDisk(uv - vec2(-0.40, -0.43), vec2(0.25, 0.27), 0.25));
+    return mask;
+}
+
+float lookTailSpot(vec3 bp, float tailS, float at, int segment, vec3 facing) {
+    float along = (tailS - at) / 0.041;
+    if (abs(along) >= 1.25) return 0.0;
+    vec3 start = uTail[segment];
+    vec3 span = uTail[segment + 1] - start;
+    vec3 tangent = span * inversesqrt(max(dot(span, span), 1e-5));
+    vec3 radial = bp - start;
+    radial -= tangent * dot(radial, tangent);
+    vec3 side = facing - tangent * dot(facing, tangent);
+    float around = dot(radial, side) * inversesqrt(max(dot(radial, radial) * dot(side, side), 1e-5));
+    float spotDistance = sqrt(along * along + 6.8 * max(0.0, 1.0 - around));
+    return 1.0 - smoothstep(0.77, 1.24, spotDistance);
+}
+
 vec3 getFurAlbedo(vec3 bp, vec3 hp, float matId, float tailS) {
     vec3 col = uFurColor;
-
     if (matId == MAT_TAIL) {
+        if (uHasRosettes > 0.5) {
+            float spots = lookTailSpot(bp, tailS, 0.26, 1, vec3(-0.85, 0.55, 0.10));
+            spots = max(spots, lookTailSpot(bp, tailS, 0.35, 1, vec3(0.88, 0.46, 0.15)));
+            spots = max(spots, lookTailSpot(bp, tailS, 0.45, 2, vec3(0.13, 0.80, 0.59)));
+            col = mix(col, uMarkColor, 0.72 * spots);
+        }
         if (uHasTailRings > 0.5) {
-            if (tailS > 0.78) return uTailTip;
-            if (tailS > 0.62 && tailS < 0.70) return mix(uFurColor, uTailTip, 0.72);
-        } else if (tailS > 0.80) {
-            return uTailTip;
+            float secondary = 1.0 - smoothstep(0.012, 0.045, abs(tailS - 0.565));
+            float primary = 1.0 - smoothstep(0.026, 0.038, abs(tailS - 0.715));
+            col = mix(col, uTailTip, max(0.32 * secondary, 0.88 * primary));
+            return mix(col, uTailTip, smoothstep(0.815, 0.844, tailS));
         }
-        if (uHasRosettes > 0.5 && tailS > 0.22 && tailS < 0.54) {
-            float spot = smoothstep(0.24, 0.12, abs(fract(tailS * 4.2) - 0.5)) *
-                         smoothstep(0.55, 0.18, abs(bp.x - uPelvis.x) * 0.08);
-            col = mix(col, uMarkColor, spot * 0.45);
-        }
-        return col;
+        return mix(col, uTailTip, smoothstep(0.79, 0.82, tailS));
     }
 
-    // Back-of-head & rounded ear smoky charcoal outer rims + pink inner cups!
     vec3 hpm = vec3(abs(hp.x), hp.y, hp.z);
-    if (uEarStyle < 0.5) {
-        float earMask = smoothstep(5.6, 3.4, length(hpm - vec3(9.5, 12.6, -0.5)));
-        float earRim = earMask * smoothstep(0.4, 3.0, hpm.y - 10.6) * smoothstep(1.2, -1.2, hp.z);
-        col = mix(col, uEarOuter, earRim * 0.72);
-        float earIn = smoothstep(3.4, 1.9, length(hpm - vec3(9.5, 11.7, 1.6))) * smoothstep(-0.2, 1.3, hp.z);
-        col = mix(col, uEarInner, earIn * 0.86);
-    } else if (uEarStyle < 1.5) {
-        float earMask = smoothstep(9.5, 13.0, hp.y) * smoothstep(5.4, 10.5, abs(hp.x));
-        col = mix(col, uEarOuter, earMask * 0.90);
-        float earIn = smoothstep(4.2, 2.2, length(hpm - vec3(10.5, 14.2, 1.6))) * smoothstep(-0.5, 1.4, hp.z);
-        col = mix(col, uEarInner, earIn * 0.85);
+    if (uHasRosettes > 0.5) {
+        vec3 pel = bp - uPelvis;
+        vec3 chest = bp - uChest;
+        vec3 pelAxes = vec3(11.3, 10.1, 11.4);
+        vec3 chestAxes = vec3(10.3, 9.8, 10.1);
+        vec3 headAxes = vec3(13.5, 11.6, 12.2);
+        float r = rosette3D(pel, pelAxes, vec3(-1.0, 0.05, -0.27), 0.41, 0.24);
+        r = max(r, rosette3D(pel, pelAxes, vec3(1.0, 0.10, -0.33), 0.42, -0.36));
+        r = max(r, rosette3D(pel, pelAxes, vec3(0.15, 0.61, -1.0), 0.43, 0.48));
+        r = max(r, rosette3D(chest, chestAxes, vec3(-1.0, 0.53, 0.19), 0.34, -0.51));
+        r = max(r, rosette3D(chest, chestAxes, vec3(1.0, 0.47, 0.23), 0.35, 0.31));
+        vec3 skull = hp - vec3(0.0, 0.5, 0.0);
+        r = max(r, rosette3D(skull, headAxes, vec3(-0.78, -0.18, -1.0), 0.31, -0.31));
+        r = max(r, rosette3D(skull, headAxes, vec3(0.58, -0.13, -1.0), 0.33, 0.43));
+        col = mix(col, uMarkColor, 0.86 * r);
     }
 
-    // 1. Snowmei forehead speckles (delicate soft clusters)
-    if (uHasSpeckles > 0.5 && hp.z > 3.2 && hp.y > 4.0 && abs(hp.x) < 6.0) {
-        float s1 = smoothstep(0.90, 0.38, length((hp.xy - vec2( 0.0, 9.0)) * vec2(1.2, 0.85)));
-        float s2 = smoothstep(0.86, 0.36, length((hpm.xy - vec2( 2.2, 8.2)) * vec2(1.2, 0.85)));
-        float s3 = smoothstep(0.82, 0.34, length((hpm.xy - vec2( 4.0, 7.0)) * vec2(1.2, 0.85)));
-        float s4 = smoothstep(0.82, 0.34, length((hpm.xy - vec2( 1.4, 6.2)) * vec2(1.2, 0.85)));
-        float s5 = smoothstep(0.78, 0.32, length((hpm.xy - vec2( 3.5, 5.0)) * vec2(1.2, 0.85)));
-        float s6 = smoothstep(0.78, 0.32, length((hp.xy - vec2( 0.0, 4.9)) * vec2(1.2, 0.85)));
-        float s7 = smoothstep(0.76, 0.32, length((hpm.xy - vec2( 2.0, 10.4)) * vec2(1.2, 0.85)));
-        float s8 = smoothstep(0.76, 0.32, length((hp.xy - vec2( 0.0, 10.8)) * vec2(1.2, 0.85)));
-        float dotMask = max(max(max(s1, s2), max(s3, s4)), max(max(s5, s6), max(s7, s8)));
-        col = mix(col, uMarkColor, dotMask * 0.68);
+    if (uEarStyle < 0.5 && hp.y > 7.8 && hpm.x > 5.0) {
+        vec3 cup = roundEarCupLocal(hpm);
+        float skull = sdEllipsoid(hp - vec3(0.0, 0.5, 0.0), vec3(13.5, 11.6, 12.2));
+        float rim = smoothstep(0.0, 1.5, skull) * smoothstep(9.0, 12.0, hp.y) *
+                    (1.0 - smoothstep(0.28, 1.35, roundEarOuter(hpm)));
+        float bowl = lookDisk(cup.xy, vec2(2.55, 2.50), 0.22) *
+                     smoothstep(-2.85, -1.75, cup.z) * smoothstep(-0.3, 0.6, skull) *
+                     (1.0 - smoothstep(0.25, 0.85, abs(roundEarCup(hpm))));
+        col = mix(col, uEarOuter, 0.88 * rim);
+        vec3 pink = mix(uEarOuter, uEarInner, mix(0.82, 0.98, smoothstep(-2.1, -0.65, cup.z)));
+        col = mix(col, pink, bowl);
+    } else if (uEarStyle >= 0.5 && uEarStyle < 1.5) {
+        float rim = smoothstep(9.5, 13.0, hp.y) * smoothstep(5.4, 10.5, hpm.x);
+        float cup = (1.0 - smoothstep(2.2, 4.2, length(hpm - vec3(10.5, 14.2, 1.6)))) *
+                    smoothstep(-0.5, 1.4, hp.z);
+        col = mix(col, uEarOuter, 0.90 * rim);
+        col = mix(col, uEarInner, 0.85 * cup);
     }
 
-    // 2. Soft smoky nose bridge gradient
-    if (uHasBridge > 0.5 && hp.z > 7.8) {
-        float br = smoothstep(4.0, 0.5, abs(hp.x)) * smoothstep(-4.4, 0.4, hp.y) * smoothstep(5.6, 1.6, hp.y);
-        col = mix(col, uMarkColor, br * 0.24);
-    }
-
-    // 3. Three crisp cheek stripes
-    if (uHasCheeks > 0.5 && hpm.x > 8.0 && hp.z > 1.2 && hp.y > -6.6 && hp.y < 3.4) {
-        for (int k = 0; k < 3; k++) {
-            float cy = 0.7 - float(k) * 2.35;
-            float cx = 11.4 + float(k) * 0.35;
-            float cz = 8.4 - float(k) * 0.7;
-            float sd = length((hpm - vec3(cx, cy, cz)) * vec3(0.45, 1.15, 0.52));
-            col = mix(col, uMarkColor, smoothstep(1.18, 0.60, sd) * 0.84);
+    if (uHasSpeckles > 0.5 && hp.z > 3.0 && hp.y > 3.5 && abs(hp.x) < 6.9) {
+        const vec4 flecks[17] = vec4[17](
+            vec4(-4.5, 9.45, 0.47, 0.57), vec4(-2.7, 10.25, 0.50, 0.59),
+            vec4(-0.8, 10.73, 0.46, 0.53), vec4( 1.2, 10.40, 0.51, 0.56),
+            vec4( 3.2, 10.05, 0.45, 0.62), vec4( 5.0,  9.15, 0.49, 0.56),
+            vec4(-5.5, 7.93, 0.48, 0.66), vec4(-3.5,  8.25, 0.55, 0.72),
+            vec4(-1.5, 8.73, 0.50, 0.60), vec4( 0.4,  8.60, 0.45, 0.73),
+            vec4( 2.35, 8.90, 0.56, 0.66), vec4( 4.1,  7.64, 0.52, 0.71),
+            vec4(-2.65, 6.55, 0.44, 0.69), vec4(-0.75, 6.82, 0.49, 0.70),
+            vec4( 1.36, 6.75, 0.50, 0.64), vec4( 2.85,  6.79, 0.40, 0.55),
+            vec4( 0.10, 5.03, 0.45, 0.67)
+        );
+        float brow = 0.0;
+        for (int i = 0; i < 17; ++i) {
+            vec2 spot = hp.xy - flecks[i].xy;
+            spot.x += 0.14 * spot.y;
+            brow = max(brow, lookDisk(spot, flecks[i].zw, 0.42));
         }
+        col = mix(col, uMarkColor, 0.76 * brow);
     }
 
-    // 4. Deadpan little feline mouth line (head-local 3D!)
-    if (uMouthOpen <= 0.12 && hp.z > 9.8 && abs(hp.x) < 4.0 && hp.y < -3.9 && hp.y > -8.6) {
-        float stem = smoothstep(0.45, 0.20, abs(hp.x)) * smoothstep(-6.4, -6.0, hp.y) * smoothstep(-4.2, -4.6, hp.y);
-        float smileY = -6.2 - 0.50 * sin(clamp(abs(hp.x) / 2.9, 0.0, 1.0) * 3.14159);
-        float smile = smoothstep(0.44, 0.19, abs(hp.y - smileY)) * smoothstep(3.1, 2.5, abs(hp.x));
-        col = mix(col, uNoseColor, max(stem, smile) * 0.94);
+    if (uHasBridge > 0.5 && hp.z > 8.0) {
+        float width = mix(1.7, 2.65, smoothstep(-2.8, 2.7, hp.y));
+        float bridge = lookDisk(vec2(hp.x, hp.y + 0.38), vec2(width, 3.82), 0.72);
+        col = mix(col, uMarkColor, 0.19 * bridge);
     }
 
-    // 5. Closed / happy / dizzy eye arcs painted right on the 3D skull!
+    if (uHasCheeks > 0.5 && hpm.x > 7.2 && hp.z > 1.8) {
+        float sweep = atan(hpm.x, hp.z) * 11.0;
+        float stripes = 0.0;
+        for (int i = 0; i < 3; ++i) {
+            float row = float(i);
+            float x = sweep - (11.28 + 0.23 * row);
+            float y = hp.y - (0.10 - 2.16 * row) + 0.26 * x + 0.14 * x * x;
+            stripes = max(stripes, lookDisk(vec2(x, y), vec2(1.94 - 0.20 * row, 0.61), 0.29));
+        }
+        col = mix(col, uMarkColor, 0.90 * stripes);
+    }
+
+    if (uMouthOpen <= 0.12 && hp.z > 9.7 && abs(hp.x) < 3.2 && hp.y < -4.1) {
+        float stem = 1.0 - smoothstep(0.27, 0.54,
+            sdCapsule(hp, vec3(0.0, -4.45, 12.35), vec3(0.0, -6.14, 12.02), 0.09));
+        float x = hpm.x;
+        float y = -6.13 - 0.55 * x + 0.24 * x * x;
+        float z = 12.06 - 0.17 * x * x;
+        float lipDepth = length(vec2(hp.y - y, 0.54 * (hp.z - z)));
+        float lip = (1.0 - smoothstep(0.28, 0.59, lipDepth)) *
+                    (1.0 - smoothstep(1.93, 2.34, x));
+        col = mix(col, uNoseColor, 0.97 * max(stem, lip));
+    }
+
     if (uEyeHappy > 0.45 || uEyeOpen <= 0.14 || uEyeDizzy > 0.25) {
-        vec2 eq = vec2(hpm.x - 5.9, hp.y - 1.5);
-        if (hp.z > 6.8 && length(eq) < 4.6) {
+        vec2 eq = vec2(hpm.x - 5.75, hp.y - 1.15);
+        float r = length(eq);
+        if (hp.z > 6.8 && r < 4.6) {
+            float line;
             if (uEyeDizzy > 0.25) {
-                float r = length(eq);
                 float a = atan(eq.y, eq.x) + uTime * 7.0 * (hp.x < 0.0 ? -1.0 : 1.0);
-                float spiral = abs(sin(r * 2.2 - a));
-                float line = smoothstep(0.55, 0.20, spiral) * smoothstep(3.9, 3.0, r);
-                col = mix(col, vec3(0.06), line);
+                line = (1.0 - smoothstep(0.20, 0.55, abs(sin(r * 2.2 - a)))) *
+                       (1.0 - smoothstep(3.0, 3.9, r));
             } else if (uEyeHappy > 0.45) {
                 float arcY = 0.5 + 2.0 * cos(clamp(eq.x / 3.2, -1.0, 1.0) * 1.45);
-                float m = smoothstep(0.62, 0.26, abs(eq.y - arcY + 0.9)) * smoothstep(3.3, 2.6, abs(eq.x));
-                col = mix(col, vec3(0.07), m);
+                line = (1.0 - smoothstep(0.26, 0.62, abs(eq.y - arcY + 0.9))) *
+                       (1.0 - smoothstep(2.6, 3.3, abs(eq.x)));
             } else {
                 float arcY = -0.2 - 1.3 * cos(clamp(eq.x / 3.2, -1.0, 1.0) * 1.35);
-                float m = smoothstep(0.58, 0.24, abs(eq.y - arcY + 0.5)) * smoothstep(3.2, 2.5, abs(eq.x));
-                col = mix(col, vec3(0.07), m);
+                line = (1.0 - smoothstep(0.24, 0.58, abs(eq.y - arcY + 0.5))) *
+                       (1.0 - smoothstep(2.5, 3.2, abs(eq.x)));
             }
+            col = mix(col, vec3(0.065), line);
         }
     }
-
-    // 6. Clean sparse snow-leopard rosettes welded rigidly to torso (no noisy clutter!)
-    if (uHasRosettes > 0.5) {
-        float r = 0.0;
-        r = max(r, rosette3D(bp, uPelvis + vec3(-11.2,  1.6,  1.5), 4.4));
-        r = max(r, rosette3D(bp, uPelvis + vec3( 11.2,  1.6,  1.5), 4.4));
-        r = max(r, rosette3D(bp, uPelvis + vec3(  0.0,  5.2, -11.4), 4.8));
-        r = max(r, rosette3D(bp, uChest  + vec3(-10.0,  1.0, -1.8), 3.8));
-        r = max(r, rosette3D(bp, uChest  + vec3( 10.0,  1.0, -1.8), 3.8));
-        // Back-of-head rosette (kept low so it never peeks over crown during slap pitch)
-        r = max(r, 0.85 * rosette3D(hp, vec3(0.0, 0.2, -13.4), 4.0));
-        col = mix(col, uMarkColor, r * 0.72);
-    }
-
     return col;
+}
+
+vec3 lookEyeSurface(vec3 hp) {
+    vec3 hpm = vec3(abs(hp.x), hp.y, hp.z);
+    vec3 q = hpm - vec3(5.75, 1.15, 10.0);
+    const mat2 eyeTurn = mat2(0.96, 0.28, -0.28, 0.96);
+    q.xz = eyeTurn * q.xz;
+    q.x *= (hp.x < 0.0 ? -1.0 : 1.0);
+    float eyeR = 4.15 * uEyeScale;
+    vec3 axes = vec3(eyeR, eyeR * 0.94 * clamp(uEyeOpen, 0.18, 1.0), 1.78 * uEyeScale);
+    return q / axes;
+}
+
+vec3 lookEyeIris(vec3 surface) {
+    vec2 p = surface.xy - clamp(uEyeLook, vec2(-1.0), vec2(1.0)) * 0.18;
+    float r = length(p);
+    if (uHasPupil < 0.5) {
+        float halo = smoothstep(0.35, 0.79, r) * (1.0 - smoothstep(0.93, 1.13, r));
+        return mix(uEyeOuter * 0.74, uEyeInner, 0.53 * halo);
+    }
+    float lowerIris = smoothstep(-0.20, 0.54, -p.y);
+    float color = (1.0 - smoothstep(0.61, 1.01, r)) * mix(0.46, 0.88, lowerIris);
+    vec3 iris = mix(uEyeOuter, uEyeInner, color);
+    iris = mix(iris, uEyeOuter * 0.50, 0.72 * smoothstep(0.76, 1.03, r));
+    float pupil = lookDisk(p, vec2(0.38, 0.49), 0.16);
+    return mix(iris, vec3(0.026, 0.021, 0.019), pupil);
+}
+
+vec3 lookEyeGlint(vec3 col, vec3 surface) {
+    float front = smoothstep(0.16, 0.48, surface.z);
+    float key = lookDisk(surface.xy - vec2(-0.27, 0.34), vec2(0.215, 0.170), 0.26);
+    float fill = lookDisk(surface.xy - vec2(0.36, -0.18), vec2(0.15, 0.20), 0.65);
+    col = mix(col, vec3(0.83, 0.87, 0.94), 0.24 * fill * front);
+    return mix(col, vec3(1.0, 0.985, 0.96), 0.97 * key * front);
 }
 
 void main() {
@@ -596,93 +674,69 @@ void main() {
         return;
     }
 
-    vec3 wp = ro + rd * hitT;
-    vec3 n = calcNormal(wp);
-    vec3 viewDir = -rd;
-    float ao = calcAO(wp, n);
-
-    // Base albedo by real 3D material
     vec3 albedo = uFurColor;
-    float rough = 0.62;
-    float specPow = 24.0;
-    float specAmt = 0.10;
+    vec3 eyeSurface = vec3(0.0);
+    float gloss = 0.0;
+    float glossPower = 32.0;
 
     if (hitMat == MAT_EYE) {
-        // Deep glossy liquid-black/espresso Mei Mei eye with subtle depth iris gradient
-        vec3 ep = (hitHP.x < 0.0) ? vec3(-5.4, 0.7, 9.1) : vec3(5.4, 0.7, 9.1);
-        vec3 en = normalize(hitHP - ep);
-        float iris = smoothstep(0.95, 0.35, length(en.xy - uEyeLook * 0.18));
-        albedo = mix(uEyeOuter, uEyeInner, iris * 0.52);
-        if (uHasPupil > 0.5) {
-            float pup = smoothstep(0.56, 0.44, length(en.xy - uEyeLook * 0.18));
-            albedo = mix(albedo, vec3(0.02), pup);
-        }
-        rough = 0.06;
-        specPow = 96.0;
-        specAmt = 1.05;
+        eyeSurface = lookEyeSurface(hitHP);
+        albedo = lookEyeIris(eyeSurface);
     } else if (hitMat == MAT_NOSE) {
         albedo = uNoseColor;
-        rough = 0.40;
-        specPow = 36.0;
-        specAmt = 0.24;
+        gloss = 0.18;
+        glossPower = 35.0;
     } else if (hitMat == MAT_BEAN) {
-        // Chunky glossy black toe beans!
         albedo = uPadColor;
-        rough = 0.18;
-        specPow = 64.0;
-        specAmt = 0.62;
+        gloss = 0.43;
+        glossPower = 54.0;
     } else if (hitMat == MAT_MOUTH) {
         albedo = vec3(0.14, 0.06, 0.07);
-        rough = 0.7;
     } else if (hitMat == MAT_TONGUE) {
         albedo = uTongueCol;
-        rough = 0.45;
+        gloss = 0.09;
     } else {
         albedo = getFurAlbedo(hitBP, hitHP, hitMat, hitTailS);
     }
 
-    vec3 col;
-    if (uLit < 0.5) {
-        col = albedo * mix(0.90, 1.0, ao);
-    } else {
-        // Clean, soft, velvety Cat-Cursor studio lighting (minimal clutter, bright & sleek!)
-        vec3 keyDir  = normalize(vec3(-0.38, 0.80, 0.48));
-        vec3 fillDir = normalize(vec3( 0.65, 0.32, 0.48));
-        vec3 rimDir  = normalize(vec3( 0.05, 0.45, -0.88));
+    vec3 col = albedo;
+    if (uLit >= 0.5) {
+        vec3 n = calcNormal(ro + rd * hitT);
+        vec3 viewDir = -rd;
+        vec3 keyDir = normalize(vec3(-0.38, 0.80, 0.48));
+        vec3 fillDir = normalize(vec3(0.67, 0.31, 0.57));
+        vec3 rimDir = normalize(vec3(0.18, 0.54, -0.82));
+        float key = 0.5 + 0.5 * dot(n, keyDir);
+        float fill = 0.5 + 0.5 * dot(n, fillDir);
+        float graze = pow(1.0 - clamp(dot(n, viewDir), 0.0, 1.0), 2.25);
+        float rim = graze * smoothstep(-0.50, 0.70, dot(n, rimDir));
+        bool velvet = hitMat == MAT_FUR || hitMat == MAT_TAIL;
 
-        float diffKey  = clamp(dot(n, keyDir) * 0.5 + 0.5, 0.0, 1.0);
-        float diffFill = max(dot(n, fillDir), 0.0);
-        float fresnel  = pow(1.0 - max(dot(n, viewDir), 0.0), 3.0);
-        float rim      = fresnel * max(dot(n, rimDir) * 0.5 + 0.5, 0.35);
-
-        vec3 halfKey = normalize(keyDir + viewDir);
-        float spec = pow(max(dot(n, halfKey), 0.0), specPow) * specAmt;
-
-        float softAO = mix(0.91, 1.0, ao);
-        vec3 tintShadow = mix(uFurShade, vec3(1.0), 0.58);
-        col = albedo * mix(tintShadow, vec3(1.0), 0.66 + 0.34 * diffKey) * softAO;
-        col += albedo * diffFill * 0.06;
-        col += vec3(0.98, 0.99, 1.0) * rim * (hitMat == MAT_FUR || hitMat == MAT_TAIL ? 0.12 : 0.24);
-        col += vec3(1.0) * spec * (hitMat == MAT_EYE || hitMat == MAT_BEAN ? 1.0 : 0.14);
-
-        // Razor-subtle graphic chin/cheek & front-leg separation line matching Cat Cursor!
-        if (hitMat == MAT_FUR && hitCrease > 0.01) {
-            float luma = dot(uFurColor, vec3(0.333));
-            vec3 lineCol = luma < 0.25 ? vec3(0.46, 0.48, 0.53) : vec3(0.56, 0.58, 0.63);
-            col = mix(col, lineCol, hitCrease * (luma < 0.25 ? 0.62 : 0.20));
-        }
-
-        if (hitMat == MAT_EYE) {
-            vec3 ep = (hitHP.x < 0.0) ? vec3(-5.4, 0.7, 9.1) : vec3(5.4, 0.7, 9.1);
-            vec3 en = normalize(hitHP - ep);
-            float glint = smoothstep(0.28, 0.16, length(en.xy - vec2(-0.30, 0.32) - uEyeLook * 0.10));
-            col = mix(col, vec3(1.0), glint * 0.96);
+        if (velvet) {
+            float light = clamp(0.77 + 0.20 * key + 0.07 * fill, 0.0, 1.02);
+            float baseLuma = dot(uFurColor, vec3(0.2126, 0.7152, 0.0722));
+            float pale = smoothstep(0.23, 0.74, baseLuma);
+            float pigment = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+            float pigmentLift = mix(1.0, mix(0.35, 1.0, smoothstep(0.18, 0.75, pigment)), pale);
+            col = albedo * light;
+            col += vec3(0.84, 0.90, 1.0) * pigmentLift *
+                   (mix(0.092, 0.038, pale) * rim + mix(0.032, 0.013, pale) * key * key);
+        } else if (hitMat != MAT_EYE) {
+            float spec = pow(max(dot(n, normalize(keyDir + viewDir)), 0.0), glossPower) * gloss;
+            col = albedo * (0.79 + 0.16 * key + 0.09 * fill);
+            col += vec3(1.0, 0.96, 0.91) * spec + vec3(0.86, 0.91, 1.0) * (0.034 * rim);
         }
     }
 
-    // Subtle tone-curve & crisp alpha output
-    col = clamp(col, 0.0, 1.0);
-    fragColor = vec4(col, 1.0);
+    if (hitMat == MAT_FUR) {
+        float pale = smoothstep(0.23, 0.74, dot(uFurColor, vec3(0.2126, 0.7152, 0.0722)));
+        vec3 crease = mix(col + vec3(0.085, 0.090, 0.105), col * vec3(0.70, 0.73, 0.77), pale);
+        col = mix(col, crease, hitCrease * (uLit >= 0.5 ? 0.62 : 0.44));
+    } else if (hitMat == MAT_EYE) {
+        col = lookEyeGlint(col, eyeSurface);
+    }
+
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 """
 

@@ -357,17 +357,17 @@ def _apply_sit(p: Pose, breath: float, phase: float) -> None:
     p.pelvis = [0.0, 12.0 + breath * 0.35, -5.8]
     p.chest = [0.0, 23.2 + breath * 0.65, 2.4]
     p.head = [0.0, 39.8 + breath * 0.85, 4.8]
-    p.head_pitch = 0.03 * math.sin(phase * 1.1)
-    p.head_roll = 0.025 * math.sin(phase * 0.7)
+    p.head_pitch = 0.03 * breath
+    p.head_roll = 0.025 * math.sin(phase)
     p.leg_bl = [-7.6, 3.6, -5.8, 0.0, 0.0]
     p.leg_br = [7.6, 3.6, -5.8, 0.0, 0.0]
     p.leg_fl = [-5.8, 3.2, 7.2, 0.0, 0.0]
     p.leg_fr = [5.8, 3.2, 7.2, 0.0, 0.0]
-    p.tail_lift = -0.02
-    p.tail_side = 1.05 + 0.08 * math.sin(phase * 1.2)
-    p.tail_curl_side = 0.45 + 0.14 * math.sin(phase - 0.6)
-    p.tail_curl_up = 0.18 + 0.05 * math.cos(phase * 1.1)
-    p.tail_wave = 0.06
+    p.tail_lift = -0.27
+    p.tail_side = -1.05 + 0.04 * math.sin(phase)
+    p.tail_curl_side = -1.35 + 0.06 * math.sin(phase - 0.6)
+    p.tail_curl_up = 0.22
+    p.tail_wave = 0.035
     p.tail_phase = phase
     p.tail_ground = True
 
@@ -379,99 +379,120 @@ def _apply_sit(p: Pose, breath: float, phase: float) -> None:
 def _pose_idle(t: float) -> Pose:
     p = Pose()
     ph = (t / 4.0) * TAU
-    br = math.sin(ph)
-    # Compact, cozy Cat-Cursor silhouette: plump low torso, stubby tucked paws, upright curving tail
-    p.pelvis = [0.0, 14.5 + br * 0.40, -6.8]
-    p.chest = [0.0, 16.5 + br * 0.55, 5.6]
-    p.head = [0.0, 34.0 + br * 0.75, 7.4]
-    p.head_yaw = 0.09 * math.sin(ph * 0.5)
-    p.head_pitch = 0.025 * math.sin(ph)
-    p.head_roll = 0.02 * math.sin(ph * 0.5 + 0.6)
-    p.leg_fl = [-5.8, 3.2, 6.2, 0.0, 0.0]
-    p.leg_fr = [5.8, 3.2, 6.2, 0.0, 0.0]
-    p.leg_bl = [-6.2, 3.2, -6.6, 0.0, 0.0]
-    p.leg_br = [6.2, 3.2, -6.6, 0.0, 0.0]
-    p.tail_lift = 0.76 + 0.05 * math.sin(ph * 1.5)
-    p.tail_side = 0.0 + 0.08 * math.sin(ph)
-    p.tail_curl_up = 0.64 + 0.08 * math.cos(ph)
-    p.tail_curl_side = 0.0 + 0.06 * math.sin(ph - 0.5)
+    breath = math.sin(ph) + 0.14 * math.sin(2.0 * ph)
+    p.pelvis[1] += 0.22 * breath
+    p.chest[1] += 0.58 * breath
+    p.chest[2] += 0.22 * breath
+    p.head[1] += 0.38 * math.sin(ph - 0.32)
+    p.head_yaw = 0.045 * math.sin(ph - 0.42)
+    p.head_pitch = 0.018 * math.sin(ph - 0.32)
+    p.head_roll = 0.015 * math.sin(ph + 0.6)
+
+    # Sleek upright curving flag tail with clear daylight behind the ears.
+    p.tail_lift = 0.84 + 0.05 * math.sin(ph * 1.5)
+    p.tail_side = 0.08 * math.sin(ph)
+    p.tail_curl_up = 0.56 + 0.06 * math.cos(ph)
+    p.tail_curl_side = 0.05 * math.sin(ph - 0.8)
     p.tail_wave = 0.08
     p.tail_phase = ph
-    p.tail_ground = False
-    p.ear_l_pitch = 0.09 * max(0.0, math.sin(ph * 3.0 - 1.2)) ** 6
-    p.ear_r_pitch = 0.07 * max(0.0, math.sin(ph * 3.0 + 0.8)) ** 6
+
+    # Two brief, independent flicks per loop, with a quicker attack than release.
+    u = t % 4.0
+    left = smooth((u - 1.12) / 0.06) * (1.0 - smooth((u - 1.18) / 0.15))
+    right = smooth((u - 2.93) / 0.05) * (1.0 - smooth((u - 2.98) / 0.13))
+    p.ear_l_pitch = -0.085 * left
+    p.ear_r_pitch = -0.070 * right
+    p.ear_l_splay = 0.05 * left
+    p.ear_r_splay = 0.045 * right
     p.eye_open = min(_blink_at(t, 4.0, 2.2), _blink_at(t, 4.0, 3.65))
     p.eye_phase = ph
-    p.active_paw = "center"
     return p
 
 
 def _pose_walk(t: float) -> Pose:
     p = Pose()
-    ph = (t / 0.72) * TAU
-    bob = abs(math.sin(ph))
-    p.pelvis = [0.0, 14.8 + bob * 1.4, -7.0]
-    p.chest = [0.0, 16.8 + abs(math.sin(ph + 0.55)) * 1.4, 5.8]
-    p.head = [0.0, 33.8 + bob * 1.2, 8.6]
-    p.head_pitch = 0.04 * math.sin(ph * 2.0)
-    p.root_roll = 0.035 * math.sin(ph)
-    p.root_squash = 1.0 + 0.02 * math.cos(ph * 2.0)
-    # Cute compact kitten diagonal trot (FL+BR, FR+BL) with short stubby swing
-    for name, off, bx, bz in (
-        ("leg_fl", 0.0, -5.8, 6.2),
-        ("leg_br", 0.18, 6.2, -6.6),
-        ("leg_fr", math.pi, 5.8, 6.2),
-        ("leg_bl", math.pi + 0.18, -6.2, -6.6),
+    cycle = t / 0.72
+    ph = cycle * TAU
+    twist = math.sin(ph)
+    beat = 2.0 * ph
+    p.pelvis = [-0.40 * twist, 14.5 - 0.45 * math.cos(beat + 0.3), -6.8]
+    p.chest = [0.45 * twist, 16.4 - 0.48 * math.cos(beat - 0.15), 5.7]
+    p.head = [0.16 * twist, 33.8 - 0.38 * math.cos(beat - 0.65), 8.0]
+    p.head_pitch = 0.024 * math.sin(beat - 0.48)
+    p.head_yaw = -0.032 * twist
+    p.root_roll = 0.024 * twist
+    p.head_roll = -0.018 * twist
+    sin_roll, cos_roll = math.sin(p.root_roll), math.cos(p.root_roll)
+
+    # Diagonal contacts overlap slightly; hind paws follow their front partners.
+    stance = 0.56
+    for leg, offset, half_stride, height in (
+        (p.leg_fl, 0.0, 4.6, 3.5),
+        (p.leg_br, -0.025, 4.2, 2.9),
+        (p.leg_fr, 0.5, 4.6, 3.5),
+        (p.leg_bl, 0.475, 4.2, 2.9),
     ):
-        swing = math.sin(ph + off)
-        lift = max(0.0, math.cos(ph + off))
-        setattr(p, name, [bx, 3.2 + lift * 4.4, bz + swing * 5.8, lift * 0.16, lift])
-    p.tail_lift = 1.06 + 0.08 * math.sin(ph * 2.0)
-    p.tail_side = 0.22 * math.sin(ph)
-    p.tail_curl_up = 0.44
-    p.tail_wave = 0.16
+        step = (cycle + offset) % 1.0
+        lift = 0.0
+        if step < stance:
+            travel = 1.0 - 2.0 * step / stance
+        else:
+            swing = (step - stance) / (1.0 - stance)
+            lift = math.sin(math.pi * swing) ** 2
+            # Match the backward stance velocity at toe-off and touchdown.
+            tangent = swing * (1.0 - swing) * (1.0 - 2.0 * swing)
+            travel = lerp(-1.0, 1.0, smooth(swing)) - 2.0 * (1.0 - stance) / stance * tangent
+        leg[1] = 18.0 + (3.2 + height * lift - 18.0 - leg[0] * sin_roll) / cos_roll
+        leg[2] += half_stride * travel
+
+    p.tail_lift = 0.91 + 0.045 * math.sin(beat - 0.75)
+    p.tail_side = 0.19 * math.sin(ph - 0.75)
+    p.tail_curl_up = 0.49
+    p.tail_curl_side = 0.13 * math.sin(ph - 1.35)
+    p.tail_wave = 0.11
     p.tail_phase = ph
-    p.tail_ground = False
-    p.active_paw = "center"
     return p
 
 
 def _pose_run(t: float) -> Pose:
-    """Sleek horizontal Cat-Cursor zoomie leap: tucked chest, long hind-leg kick, upright tail."""
+    """Gather, push into a low horizontal leap, glide, then fold back underneath."""
     p = Pose()
-    ph = (t / 0.44) * TAU
-    ext = 0.5 + 0.5 * math.sin(ph)  # 0 = gathered tuck, 1 = full horizontal stretch kick
-    hop = max(0.0, math.sin(ph))
-    p.root_y = hop * 6.5
-    p.root_pitch = 0.08 * math.cos(ph)
-    p.root_squash = 1.0 - 0.04 * ext
-    # Sleeker longer spine curve during the leap
-    p.pelvis = [0.0, lerp(14.5, 13.0, ext), lerp(-7.2, -10.8, ext)]
-    p.chest = [0.0, lerp(16.8, 13.8, ext), lerp(5.4, 7.6, ext)]
-    p.head = [0.0, lerp(33.2, 30.2, ext), lerp(8.6, 12.2, ext)]
-    p.head_pitch = lerp(-0.04, -0.14, ext)
-    # Front paws gather tightly beneath the chest, then scoop lightly forward
-    f_z = lerp(6.8, 11.4, 1.0 - ext * 0.45) + 3.2 * math.sin(ph + 0.5)
-    f_y = 3.2 + max(0.0, math.cos(ph + 0.4)) * 5.2
-    p.leg_fl = [-5.4, f_y, f_z, 0.08, 1.0]
-    p.leg_fr = [5.4, 3.2 + max(0.0, math.cos(ph + 0.65)) * 5.2, f_z - 1.2, 0.08, 1.0]
-    # Hind legs sweep far straight backward like the reference zoomie silhouette!
-    b_z = lerp(-6.8, -25.8, ext)
-    b_y = lerp(3.4, 6.4, ext) + max(0.0, -math.cos(ph)) * 1.8
-    p.leg_bl = [-5.4, b_y, b_z, 0.0, 1.0]
-    p.leg_br = [5.4, b_y - 0.5, b_z + 2.2, 0.0, 1.0]
-    # Tall slender flag tail sweeping straight up with a soft forward curve
-    p.tail_lift = 1.28 + 0.08 * ext
-    p.tail_side = 0.06 * math.sin(ph)
-    p.tail_curl_up = 0.16 + 0.08 * (1.0 - ext)
-    p.tail_wave = 0.14
+    u = (t / 0.44) % 1.0
+    ph = u * TAU
+    extension = smooth(u / 0.34) * (1.0 - smooth((u - 0.49) / 0.40))
+    air = clamp((u - 0.14) / 0.69, 0.0, 1.0)
+    arc = math.sin(math.pi * air)
+    p.root_y = 6.3 * arc ** 2
+    p.root_pitch = -0.064 * arc * math.sin(TAU * air)
+    p.root_squash = 1.0 - 0.045 * (1.0 - extension)
+    p.pelvis = [0.0, lerp(13.8, 13.0, extension), lerp(-6.6, -10.8, extension)]
+    p.chest = [0.0, lerp(15.8, 13.8, extension), lerp(5.1, 7.8, extension)]
+    p.head = [0.0, lerp(32.5, 30.4, extension), lerp(8.0, 12.2, extension)]
+    p.head_pitch = -0.035 - 0.09 * extension - 0.5 * p.root_pitch
+
+    # Forepaws reach and lower for landing while the hind paws are still folding in.
+    for name, x, delay in (("leg_fl", -5.4, 0.0), ("leg_fr", 5.4, 0.035)):
+        reach = smooth((u - 0.09 - delay) / 0.39) * (1.0 - smooth((u - 0.74 - delay) / 0.22))
+        lower = smooth((u - 0.45 - delay) / 0.30) * (1.0 - smooth((u - 0.82 - delay) / 0.14))
+        setattr(p, name, [x, lerp(7.3, 3.25, lower), lerp(6.4, 13.4, reach), 0.0, 0.0])
+
+    # The backward kick persists through the glide; tuck lifts the toes on recovery.
+    for name, x, delay, end_z in (("leg_bl", -5.4, 0.0, -25.8), ("leg_br", 5.4, 0.025, -24.4)):
+        kick = smooth((u - delay) / 0.32) * (1.0 - smooth((u - 0.50 - delay) / 0.43))
+        flick = smooth((u - 0.17 - delay) / 0.21) * (1.0 - smooth((u - 0.65 - delay) / 0.29))
+        setattr(p, name, [x, 3.3 + 4.3 * flick, lerp(-4.8, end_z, kick), 0.0, 0.0])
+
+    # The upright flag trails the push and recovers after the torso.
+    drag = smooth((u - 0.10) / 0.32) * (1.0 - smooth((u - 0.58) / 0.40))
+    p.tail_lift = 1.38 - 0.20 * drag
+    p.tail_side = 0.09 * math.sin(ph - 0.85)
+    p.tail_curl_up = 0.31 - 0.05 * drag
+    p.tail_curl_side = 0.10 * math.sin(ph - 1.4)
+    p.tail_wave = 0.15
     p.tail_phase = ph
-    p.tail_ground = False
     p.shadow_scale = 1.05 - p.root_y * 0.015
     p.shadow_alpha = 1.0 - p.root_y * 0.022
-    p.ear_l_pitch = -0.18
-    p.ear_r_pitch = -0.18
-    p.active_paw = "center"
+    p.ear_l_pitch = p.ear_r_pitch = -0.10 - 0.10 * drag
     return p
 
 
@@ -479,9 +500,9 @@ def _pose_sit(t: float) -> Pose:
     p = Pose()
     ph = (t / 4.0) * TAU
     _apply_sit(p, math.sin(ph), ph)
-    # Iconic Snowmei "*paws at you*" raised right paw displaying chunky black toe beans!
-    p.leg_fr = [7.2, 19.2 + math.sin(ph * 2.0) * 1.0, 14.5, 1.0, 1.0]
-    p.head_pitch = 0.03 * math.sin(ph * 1.5)
+    # Keep the beans forward of the chest and the tail low off the haunch.
+    p.leg_fr = [4.8, 16.8 + 0.65 * math.sin(ph), 18.0, 1.0, 0.9]
+    p.head_pitch = 0.035 * math.sin(ph)
     p.eye_open = _blink_at(t, 4.0, 1.9)
     p.active_paw = "right"
     return p
@@ -507,15 +528,10 @@ def _pose_lie_down(t: float) -> Pose:
     s = ease_in_out(u)
     p = Pose()
     _apply_sit(p, math.sin(u * math.pi), u * TAU)
-    p.pelvis = [0.0, lerp(12.0, 9.6, s), lerp(-5.8, -6.8, s)]
-    p.chest = [0.0, lerp(23.2, 10.6, s), lerp(2.4, 5.2, s)]
-    p.head = [0.0, lerp(39.8, 20.8, s), lerp(4.8, 10.6, s)]
-    p.head_pitch = lerp(0.0, 0.24, s)
-    p.leg_fl = [-5.8, 3.2, lerp(7.2, 10.8, s), 0.0, 0.0]
-    p.leg_fr = [5.8, 3.2, lerp(7.2, 10.8, s), 0.0, 0.0]
-    p.tail_side = lerp(0.62, 1.18, s)
-    p.tail_curl_side = lerp(0.65, 1.10, s)
-    p.eye_open = lerp(1.0, 0.05, smooth((u - 0.35) / 0.6))
+    nap = _pose_sleep(0.0)
+    p = blend_pose(p, nap, s)
+    p.eye_open = lerp(1.0, nap.eye_open, smooth((u - 0.35) / 0.6))
+    p.fx_zzz = smooth((u - 0.84) / 0.16)
     return p
 
 
@@ -533,11 +549,11 @@ def _pose_sleep(t: float) -> Pose:
     p.leg_fr = [5.8, 3.2, 10.8, 0.0, 0.0]
     p.leg_bl = [-7.6, 3.4, -6.2, 0.0, 0.0]
     p.leg_br = [7.6, 3.4, -6.2, 0.0, 0.0]
-    p.tail_lift = -0.06
-    p.tail_side = 1.52
-    p.tail_curl_side = 1.32
-    p.tail_curl_up = 0.04
-    p.tail_wave = 0.04
+    p.tail_lift = -0.23
+    p.tail_side = -1.22
+    p.tail_curl_side = -2.35
+    p.tail_curl_up = 0.18
+    p.tail_wave = 0.018
     p.tail_phase = ph
     p.tail_ground = True
     p.eye_open = 0.03
@@ -550,16 +566,15 @@ def _pose_sleep(t: float) -> Pose:
 def _pose_wake_up(t: float) -> Pose:
     u = clamp(t / 2.8, 0.0, 1.0)
     s = ease_out_back(clamp((u - 0.12) / 0.72, 0.0, 1.0))
-    p = Pose()
-    _apply_sit(p, math.sin(u * TAU), u * TAU)
-    p.pelvis[1] = lerp(9.6, 12.0, smooth(u))
-    p.chest[1] = lerp(10.6, 23.2, clamp(s, 0.0, 1.06))
-    p.chest[2] = lerp(5.2, 2.4, smooth(u))
-    p.head[1] = lerp(20.4, 39.8, clamp(s, 0.0, 1.08))
-    p.head[2] = lerp(10.4, 4.8, smooth(u))
-    p.head_yaw = lerp(0.26, 0.0, smooth(u * 1.4))
-    p.head_roll = lerp(0.20, 0.0, smooth(u * 1.4))
-    p.eye_open = smooth((u - 0.28) / 0.48)
+    nap = _pose_sleep(0.0)
+    sit = Pose()
+    _apply_sit(sit, 0.0, 0.0)
+    p = blend_pose(nap, sit, smooth(u / 0.84))
+    p.chest[1] = lerp(nap.chest[1], sit.chest[1], clamp(s, 0.0, 1.06))
+    p.head[1] = lerp(nap.head[1], sit.head[1], clamp(s, 0.0, 1.08))
+    p.head_pitch = lerp(nap.head_pitch, -0.08, smooth(u / 0.50)) * (1.0 - smooth((u - 0.50) / 0.34))
+    p.eye_open = lerp(nap.eye_open, 1.0, smooth((u - 0.28) / 0.48))
+    p.fx_zzz = 1.0 - smooth(u / 0.22)
     p.mouth_open = math.sin(clamp((u - 0.18) / 0.44, 0.0, 1.0) * math.pi) * 0.80
     p.ear_l_pitch = 0.20 * math.sin(u * math.pi)
     p.ear_r_pitch = 0.20 * math.sin(u * math.pi)
@@ -567,65 +582,20 @@ def _pose_wake_up(t: float) -> Pose:
 
 
 def _pose_paw_left(t: float) -> Pose:
-    u = clamp(t / 0.42, 0.0, 1.0)
-    if u < 0.20:
-        sw = -0.25 * math.sin((u / 0.20) * math.pi)
-        imp = 0.0
-    elif u < 0.52:
-        sw = ease_out_cubic((u - 0.20) / 0.32)
-        imp = smooth((u - 0.35) / 0.17)
-    else:
-        sw = 1.0 - smooth((u - 0.52) / 0.48)
-        imp = 1.0 - smooth((u - 0.52) / 0.22)
     p = Pose()
-    _apply_sit(p, sw * 0.6, u * TAU)
-    p.leg_fl = [lerp(-5.8, -7.8, sw), lerp(3.2, 21.0, max(0.0, sw)), lerp(7.2, 18.5, sw), clamp(sw * 1.2, 0.0, 1.0), max(0.0, sw)]
-    p.head_yaw = -0.18 * sw
-    p.head_roll = -0.09 * sw
-    p.root_squash = 1.0 + 0.07 * sw
-    p.fx_impact_l = imp
-    p.fx_phase = u
-    p.active_paw = "left"
+    apply_swat_target(p, "pawLeft", t, None)
     return p
 
 
 def _pose_paw_right(t: float) -> Pose:
-    u = clamp(t / 0.42, 0.0, 1.0)
-    if u < 0.20:
-        sw = -0.25 * math.sin((u / 0.20) * math.pi)
-        imp = 0.0
-    elif u < 0.52:
-        sw = ease_out_cubic((u - 0.20) / 0.32)
-        imp = smooth((u - 0.35) / 0.17)
-    else:
-        sw = 1.0 - smooth((u - 0.52) / 0.48)
-        imp = 1.0 - smooth((u - 0.52) / 0.22)
     p = Pose()
-    _apply_sit(p, sw * 0.6, u * TAU)
-    p.leg_fr = [lerp(5.8, 7.8, sw), lerp(3.2, 21.0, max(0.0, sw)), lerp(7.2, 18.5, sw), clamp(sw * 1.2, 0.0, 1.0), max(0.0, sw)]
-    p.head_yaw = 0.18 * sw
-    p.head_roll = 0.09 * sw
-    p.root_squash = 1.0 + 0.07 * sw
-    p.fx_impact_r = imp
-    p.fx_phase = u
-    p.active_paw = "right"
+    apply_swat_target(p, "pawRight", t, None)
     return p
 
 
 def _pose_paw_both(t: float) -> Pose:
-    u = clamp(t / 0.52, 0.0, 1.0)
-    sw = math.sin(u * math.pi)
-    imp = max(0.0, math.sin(clamp((u - 0.22) / 0.42, 0.0, 1.0) * math.pi))
     p = Pose()
-    _apply_sit(p, sw * 0.8, u * TAU)
-    p.root_y = sw * 9.0
-    p.leg_fl = [lerp(-5.8, -8.2, sw), lerp(3.2, 20.5, sw), lerp(7.2, 17.5, sw), 1.0, sw]
-    p.leg_fr = [lerp(5.8, 8.2, sw), lerp(3.2, 20.5, sw), lerp(7.2, 17.5, sw), 1.0, sw]
-    p.eye_happy = sw * 0.75
-    p.fx_impact_l = imp
-    p.fx_impact_r = imp
-    p.shadow_scale = 1.0 - sw * 0.14
-    p.active_paw = "both"
+    apply_swat_target(p, "pawBoth", t, None)
     return p
 
 
@@ -646,13 +616,14 @@ def _pose_spin_fall(t: float) -> Pose:
         p.root_y = abs(math.sin(s * TAU)) * 6.0 * (1.0 - s)
         p.eye_dizzy = 1.0
         p.fx_stars = 1.0
-        p.tail_lift = -0.08
-        p.tail_side = 0.85
     else:
         s = ease_out_back((u - 0.72) / 0.28)
         p.root_roll = lerp(1.38, 0.0, s)
         p.eye_dizzy = 1.0 - smooth((u - 0.72) / 0.25)
         p.fx_stars = 1.0 - smooth((u - 0.72) / 0.25)
+    tail_drag = smooth((u - 0.36) / 0.26) * (1.0 - smooth((u - 0.72) / 0.28))
+    p.tail_lift += 0.13 * tail_drag
+    p.tail_side += 0.20 * tail_drag
     p.eye_phase = t * 6.0
     p.fx_phase = t
     p.shadow_scale = 1.0 - p.root_y * 0.012
@@ -671,6 +642,7 @@ def _pose_purr360(t: float) -> Pose:
     p.tail_lift = 1.05
     p.tail_curl_up = 0.48
     p.tail_side = math.sin(u * TAU * 2.0) * 0.34
+    p.tail_curl_side = -0.24 * math.sin(u * TAU * 2.0 - 0.8)
     p.tail_ground = False
     p.fx_hearts = 1.0
     p.fx_purr = math.sin(u * math.pi)
@@ -680,21 +652,30 @@ def _pose_purr360(t: float) -> Pose:
 
 
 def _pose_stretch(t: float) -> Pose:
-    ph = (t / 2.8) * TAU
-    st = smooth((math.sin(ph - math.pi * 0.5) + 1.0) * 0.5)
+    u = (t / 2.8) % 1.0
+    ph = u * TAU
+    reach = smooth(u / 0.34) * (1.0 - smooth((u - 0.60) / 0.34))
+    bow = smooth((u - 0.055) / 0.32) * (1.0 - smooth((u - 0.55) / 0.35))
+    rump = smooth((u - 0.08) / 0.33) * (1.0 - smooth((u - 0.61) / 0.32))
+    head = smooth((u - 0.09) / 0.32) * (1.0 - smooth((u - 0.54) / 0.35))
+    flag = smooth((u - 0.12) / 0.33) * (1.0 - smooth((u - 0.63) / 0.34))
+
     p = Pose()
-    p.pelvis = [0.0, lerp(13.5, 20.5, st), lerp(-6.2, -10.5, st)]
-    p.chest = [0.0, lerp(21.5, 10.2, st), lerp(3.4, 8.6, st)]
-    p.head = [0.0, lerp(37.5, 21.0, st), lerp(5.4, 15.6, st)]
-    p.head_pitch = lerp(0.0, -0.22, st)
-    p.leg_fl = [-5.8, 3.2, lerp(7.2, 18.0, st), 0.0, 0.0]
-    p.leg_fr = [5.8, 3.2, lerp(7.2, 18.0, st), 0.0, 0.0]
-    p.leg_bl = [-6.8, 3.2, lerp(-6.6, -10.2, st), 0.0, 0.0]
-    p.leg_br = [6.8, 3.2, lerp(-6.6, -10.2, st), 0.0, 0.0]
-    p.tail_lift = lerp(0.55, 1.24, st)
-    p.tail_curl_up = lerp(0.32, 0.62, st)
-    p.tail_ground = False
-    p.eye_happy = st * 0.9
+    # Reach into the bow, breathe through the hold, then let the rump follow up.
+    breath = 0.20 * bow * math.sin(2.0 * ph)
+    p.pelvis = [0.0, lerp(14.5, 20.0, rump), lerp(-6.8, -10.0, rump)]
+    p.chest = [0.0, lerp(16.5, 10.4, bow) + breath, lerp(5.6, 9.1, bow)]
+    p.head = [0.0, lerp(34.0, 21.6, head) + breath, lerp(7.4, 15.3, head)]
+    p.head_pitch = -0.18 * head
+    p.leg_fl[2] = p.leg_fr[2] = lerp(6.2, 17.8, reach)
+    p.leg_bl[2] = p.leg_br[2] = lerp(-6.6, -10.0, rump)
+    p.tail_lift = lerp(0.58, 1.14, flag)
+    p.tail_side = lerp(0.42, 0.16, flag) + 0.08 * math.sin(ph - 0.6)
+    p.tail_curl_up = lerp(0.40, 0.83, flag)
+    p.tail_curl_side = 0.22 + 0.18 * flag
+    p.tail_wave = 0.10
+    p.tail_phase = ph
+    p.eye_happy = 0.9 * head
     return p
 
 
@@ -717,54 +698,61 @@ def _pose_meow(t: float) -> Pose:
 
 def _pose_roll(t: float) -> Pose:
     """Scroll down: cozy forward tucked somersault."""
-    ph = (t / 0.64) * TAU
+    u = (t / 0.64) % 1.0
+    turn = smooth((u - 0.08) / 0.84)
+    tuck = math.sin(math.pi * turn)
     p = Pose()
-    p.root_y = 11.5 + abs(math.sin(ph)) * 2.5
-    p.root_pitch = ph
-    p.root_roll = 0.14 * math.sin(ph)
-    p.root_squash = 1.0 - 0.04 * abs(math.sin(ph))
+    p.root_y = 4.5 + 12.0 * tuck
+    p.root_pitch = TAU * turn
+    p.root_roll = 0.08 * math.sin(p.root_pitch)
+    landing = 1.0 - smooth(u / 0.08) + smooth((u - 0.92) / 0.08)
+    p.root_squash = 1.0 - 0.08 * tuck - 0.04 * landing
     p.pelvis = [0.0, 12.2, -5.2]
     p.chest = [0.0, 14.8, 5.0]
-    p.head = [0.0, 26.8, 7.6]
-    p.head_pitch = 0.22
-    p.leg_fl = [-5.8, 6.2, 8.8, 0.7, 0.8]
-    p.leg_fr = [5.8, 6.2, 8.8, 0.7, 0.8]
-    p.leg_bl = [-6.4, 3.8, -6.5, 0.0, 0.0]
-    p.leg_br = [6.4, 3.8, -6.5, 0.0, 0.0]
-    p.tail_lift = 0.55
-    p.tail_curl_up = 1.05
-    p.tail_side = 0.22
-    p.tail_ground = False
+    p.head = [0.0, 28.0 - 2.8 * tuck, 7.0 - tuck]
+    p.head_pitch = 0.10 + 0.22 * tuck
+    p.leg_fl = [-5.8, 3.2 + 5.0 * tuck, 7.0, 0.22 * tuck, tuck]
+    p.leg_fr = [5.8, 3.2 + 5.0 * tuck, 7.0, 0.22 * tuck, tuck]
+    p.leg_bl = [-6.4, 3.2 + 4.2 * tuck, -6.5 + 2.8 * tuck, 0.0, tuck]
+    p.leg_br = [6.4, 3.2 + 4.2 * tuck, -6.5 + 2.8 * tuck, 0.0, tuck]
+    p.tail_lift = 0.03
+    p.tail_curl_up = 0.32
+    p.tail_side = -1.0
+    p.tail_curl_side = -2.85
+    p.shadow_scale = 1.0 - 0.13 * tuck
     p.eye_happy = 0.85
     return p
 
 
 def _pose_roll_up(t: float) -> Pose:
     """Scroll up: springy backward flip with tucked bean paws and flying tail."""
-    ph = (t / 0.64) * TAU
-    arc = abs(math.sin(ph))
+    u = (t / 0.64) % 1.0
+    turn = smooth((u - 0.12) / 0.76)
+    jump = smooth(u / 0.43) * (1.0 - smooth((u - 0.54) / 0.46))
+    tuck = smooth((u - 0.09) / 0.24) * (1.0 - smooth((u - 0.68) / 0.30))
+    spring = math.sin(TAU * u)
     p = Pose()
-    p.root_y = 14.0 + arc * 3.5
-    p.root_pitch = -ph
-    p.root_roll = -0.18 * math.sin(ph)
-    p.root_squash = 1.0 + 0.05 * math.cos(ph * 2.0)
+    p.root_y = 4.0 + 21.0 * jump
+    p.root_pitch = -TAU * turn
+    p.root_roll = -0.10 * spring
+    p.root_squash = 0.95 + 0.05 * jump + 0.09 * max(0.0, spring) * (1.0 - tuck)
     p.pelvis = [0.0, 13.0, -4.8]
     p.chest = [0.0, 16.0, 4.6]
-    p.head = [0.0, 28.8, 6.2]
-    p.head_pitch = -0.22
-    p.ear_l_pitch = -0.22
-    p.ear_r_pitch = -0.22
-    p.leg_fl = [-6.2, 9.5, 7.6, 1.0, 1.0]
-    p.leg_fr = [6.2, 9.5, 7.6, 1.0, 1.0]
-    p.leg_bl = [-6.6, 6.2, -7.2, 0.0, 0.8]
-    p.leg_br = [6.6, 6.2, -7.2, 0.0, 0.8]
-    p.tail_lift = 0.28
-    p.tail_curl_up = 1.38
-    p.tail_side = -0.28
-    p.tail_wave = 0.14
-    p.tail_phase = ph
-    p.tail_ground = False
-    p.eye_happy = 0.30 + 0.45 * max(0.0, math.sin(ph))
+    p.head = [0.0, 31.0 - 4.0 * tuck, 6.2 - 1.2 * tuck]
+    p.head_pitch = -0.24 * jump
+    p.ear_l_pitch = p.ear_r_pitch = -0.22 * jump
+    p.leg_fl = [-6.2, 3.2 + 7.4 * tuck, 7.6 + 4.2 * tuck, tuck, tuck]
+    p.leg_fr = [6.2, 3.2 + 7.4 * tuck, 7.6 + 4.2 * tuck, tuck, tuck]
+    p.leg_bl = [-6.6, 3.2 + 4.0 * tuck, -7.2 + 2.0 * tuck, 0.0, tuck]
+    p.leg_br = [6.6, 3.2 + 4.0 * tuck, -7.2 + 2.0 * tuck, 0.0, tuck]
+    p.tail_lift = 0.25 + 0.22 * jump
+    p.tail_curl_up = 0.44
+    p.tail_side = 1.12 + 0.22 * spring
+    p.tail_curl_side = 2.45
+    p.tail_wave = 0.12 * jump
+    p.tail_phase = TAU * u
+    p.shadow_scale = 1.0 - 0.23 * jump
+    p.eye_happy = 0.30 + 0.42 * tuck
     return p
 
 
@@ -852,10 +840,21 @@ def clone_pose(p: Pose) -> Pose:
 def blend_pose(a: Pose, b: Pose, alpha: float) -> Pose:
     """Smoothly cross-fade two posed skeletons using shortest-arc angles."""
     t = clamp(alpha, 0.0, 1.0)
-    if t <= 0.001:
+    if t == 0.0:
         return clone_pose(a)
-    if t >= 0.999:
+    if t == 1.0:
         return clone_pose(b)
+
+    tail_height = tail_sweep = t
+    if a.tail_ground != b.tail_ground:
+        # Lower before curling in; uncurl before lifting on the way back out.
+        into_ground = t if b.tail_ground else 1.0 - t
+        tail_height = smooth(into_ground / 0.72)
+        tail_sweep = smooth((into_ground - 0.22) / 0.78)
+        if a.tail_ground:
+            tail_height = 1.0 - tail_height
+            tail_sweep = 1.0 - tail_sweep
+
     return Pose(
         root_x=lerp(a.root_x, b.root_x, t),
         root_y=lerp(a.root_y, b.root_y, t),
@@ -878,13 +877,15 @@ def blend_pose(a: Pose, b: Pose, alpha: float) -> Pose:
         leg_fr=[lerp(a.leg_fr[i], b.leg_fr[i], t) for i in range(5)],
         leg_bl=[lerp(a.leg_bl[i], b.leg_bl[i], t) for i in range(5)],
         leg_br=[lerp(a.leg_br[i], b.leg_br[i], t) for i in range(5)],
-        tail_lift=lerp_angle(a.tail_lift, b.tail_lift, t),
-        tail_side=lerp_angle(a.tail_side, b.tail_side, smooth(min(1.0, t * 1.45)) if (b.tail_ground and not a.tail_ground) else t),
-        tail_curl_up=lerp_angle(a.tail_curl_up, b.tail_curl_up, t),
-        tail_curl_side=lerp_angle(a.tail_curl_side, b.tail_curl_side, t),
+        tail_lift=lerp_angle(a.tail_lift, b.tail_lift, tail_height),
+        tail_side=lerp_angle(a.tail_side, b.tail_side, tail_sweep),
+        # Curl values accumulate along the segments; a full turn changes the shape.
+        tail_curl_up=lerp(a.tail_curl_up, b.tail_curl_up, tail_height),
+        tail_curl_side=lerp(a.tail_curl_side, b.tail_curl_side, tail_sweep),
         tail_wave=lerp(a.tail_wave, b.tail_wave, t),
-        tail_phase=lerp(a.tail_phase, b.tail_phase, t),
-        tail_ground=b.tail_ground if t >= 0.5 else a.tail_ground,
+        # Tail waves use twice this phase, so the repeat interval is pi.
+        tail_phase=0.5 * lerp_angle(2.0 * a.tail_phase, 2.0 * b.tail_phase, t),
+        tail_ground=a.tail_ground or b.tail_ground,
         eye_open=lerp(a.eye_open, b.eye_open, t),
         eye_look_x=lerp(a.eye_look_x, b.eye_look_x, t),
         eye_look_y=lerp(a.eye_look_y, b.eye_look_y, t),
@@ -893,14 +894,14 @@ def blend_pose(a: Pose, b: Pose, alpha: float) -> Pose:
         eye_phase=b.eye_phase,
         mouth_open=lerp(a.mouth_open, b.mouth_open, t),
         spinner_alpha=lerp(a.spinner_alpha, b.spinner_alpha, t),
-        spinner_phase=b.spinner_phase,
+        spinner_phase=lerp_angle(a.spinner_phase, b.spinner_phase, t),
         shadow_alpha=lerp(a.shadow_alpha, b.shadow_alpha, t),
         shadow_scale=lerp(a.shadow_scale, b.shadow_scale, t),
         fx_zzz=lerp(a.fx_zzz, b.fx_zzz, t),
         fx_hearts=lerp(a.fx_hearts, b.fx_hearts, t),
         fx_stars=lerp(a.fx_stars, b.fx_stars, t),
-        fx_impact_l=b.fx_impact_l if t >= 0.35 else lerp(a.fx_impact_l, b.fx_impact_l, t),
-        fx_impact_r=b.fx_impact_r if t >= 0.35 else lerp(a.fx_impact_r, b.fx_impact_r, t),
+        fx_impact_l=lerp(a.fx_impact_l, b.fx_impact_l, t),
+        fx_impact_r=lerp(a.fx_impact_r, b.fx_impact_r, t),
         fx_meow=lerp(a.fx_meow, b.fx_meow, t),
         fx_purr=lerp(a.fx_purr, b.fx_purr, t),
         fx_phase=b.fx_phase,
@@ -913,13 +914,15 @@ def transition_duration(from_clip: str, to_clip: str) -> float:
     if from_clip == to_clip:
         return 0.0
     if to_clip in ("pawLeft", "pawRight", "pawBoth"):
-        return 0.06
+        return 0.045
     if from_clip in ("roll", "rollUp") and to_clip in ("roll", "rollUp"):
-        return 0.11
+        return 0.09
     if to_clip in ("roll", "rollUp"):
         return 0.11
     if from_clip in ("roll", "rollUp"):
-        return 0.22
+        return 0.18
+    if (from_clip, to_clip) in (("lieDown", "sleep"), ("sleep", "wakeUp")):
+        return 0.16
     if from_clip in ("idle", "walk", "run") and to_clip in ("idle", "walk", "run"):
         return 0.14
     if to_clip in ("lieDown", "wakeUp", "sleep", "stretch", "sit") or from_clip in ("lieDown", "wakeUp", "sleep", "stretch", "sit"):
@@ -982,104 +985,70 @@ def apply_swat_target(
     pose: Pose,
     clip_id: str,
     t: float,
-    target: tuple[float, float, float],
+    target: tuple[float, float, float] | None,
     full_local: tuple[float, float, float] | None = None,
 ) -> None:
-    """Dynamic whole-body cat slap: coil twist -> full-body lunge & whip arc -> squash impact -> spring settle."""
+    """Animate the slap, using a forward target when previewing without a dot."""
     if clip_id not in ("pawLeft", "pawRight", "pawBoth"):
         return
-    dur = 0.52 if clip_id == "pawBoth" else 0.44
-    u = clamp(t / dur, 0.0, 1.0)
-    full = full_local if full_local is not None else target
+    both = clip_id == "pawBoth"
+    side = 0.0 if both else (-1.0 if clip_id == "pawLeft" else 1.0)
+    u = clamp(t / CLIPS[clip_id]["duration"], 0.0, 1.0)
+    tx, ty, tz = full_local if full_local is not None else (target or (7.8 * side, 5.0, 21.0))
 
-    # Clamp full body hop smoothly so she can lunge across the gap even for the far paw!
-    fx, fz = full[0], full[2]
-    fdist = math.hypot(fx, fz)
-    body_reach = min(22.0, fdist * 0.56)
-    bx = (fx / max(1.0, fdist)) * body_reach
-    bz = (fz / max(1.0, fdist)) * body_reach
+    # Build tension, spend it in a short whip, and hold the contact through recoil.
+    whip = smooth((u - 0.22) / 0.18)
+    coil = smooth(u / 0.22) * (1.0 - whip)
+    reach = whip * (1.0 - smooth((u - 0.49) / 0.42))
+    arc = 4.0 * whip * (1.0 - whip)
+    impact = smooth((u - 0.37) / 0.03) * (1.0 - smooth((u - 0.44) / 0.16))
+    rebound = smooth((u - 0.43) / 0.13) * (1.0 - smooth((u - 0.56) / 0.19))
+    settle = smooth((u - 0.59) / 0.12) * (1.0 - smooth((u - 0.71) / 0.29))
 
-    # Side twist: coil opposite the slapping paw, then whip through toward target!
-    twist_sign = 1.0 if clip_id == "pawLeft" else -1.0 if clip_id == "pawRight" else 0.0
-    far_boost = 1.20 if clip_id == "pawRight" else 1.0
+    travel = min(0.54, 20.0 / max(1.0, math.hypot(tx, tz)))
+    lunge = reach - 0.18 * coil - 0.09 * rebound
+    pose.root_x = tx * travel * lunge
+    pose.root_z = tz * travel * lunge
+    pose.root_y = (7.0 if both else 3.8) * arc + 1.5 * rebound
+    pose.root_pitch = 0.17 * reach - 0.12 * coil - 0.07 * rebound
+    pose.root_yaw = side * (0.19 * reach - 0.34 * coil)
+    pose.root_roll = side * (0.13 * reach - 0.12 * coil - 0.04 * rebound)
+    pose.root_squash = 1.0 - 0.07 * coil + 0.04 * arc - 0.12 * impact + 0.055 * rebound - 0.018 * settle
+    pose.pelvis = [0.0, 14.5 - 1.5 * coil, -6.8]
+    pose.chest = [0.0, 16.5 - 1.8 * coil, 5.6 + 1.4 * reach]
+    pose.head = [0.0, 34.0 - 2.0 * coil - 1.4 * impact, 7.4 + reach]
+    pose.head_yaw = clamp(tx * 0.018, -0.30, 0.30) * (coil + reach) - pose.root_yaw * 0.55
+    pose.head_pitch = 0.08 * reach - 0.09 * coil
+    pose.ear_l_pitch = pose.ear_r_pitch = -0.20 * coil - 0.12 * impact
+    pose.tail_lift = 0.76 - 0.30 * coil - 0.24 * reach
+    pose.tail_side = side * (0.54 * coil - 0.36 * reach + 0.22 * rebound)
+    pose.tail_curl_up = 0.64
+    pose.tail_wave = 0.08 + 0.16 * rebound
+    pose.tail_phase = u * TAU
+    pose.eye_happy = 0.55 * impact if both else 0.0
+    pose.shadow_scale = 1.0 - 0.11 * arc + 0.07 * impact
 
-    if u < 0.20:
-        k = smooth(u / 0.20)
-        lunge = -0.20 * k
-        paw_h = 20.0 * k + 3.2
-        ext = 0.12 * k
-        pitch = -0.12 * k
-        yaw_tw = 0.30 * twist_sign * k
-        squash = 1.0 + 0.06 * k
-        hop_y = 1.5 * k
-        imp = 0.0
-    elif u < 0.42:
-        k = ease_out_cubic((u - 0.20) / 0.22)
-        lunge = lerp(-0.20, 1.0, k)
-        arc = math.sin(k * math.pi)
-        paw_h = lerp(23.2, 4.0, k) + 9.0 * arc
-        ext = lerp(0.12, 1.0, k)
-        pitch = lerp(-0.12, 0.22, k)
-        yaw_tw = lerp(0.30 * twist_sign, -0.22 * twist_sign, k)
-        squash = lerp(1.06, 0.88, k)
-        hop_y = 6.0 * arc
-        imp = smooth((k - 0.62) / 0.38)
-    elif u < 0.56:
-        k = (u - 0.42) / 0.14
-        rb = math.sin(k * math.pi)
-        lunge = 1.0 - 0.10 * rb
-        paw_h = 4.0 + 3.5 * rb
-        ext = 1.0 - 0.06 * rb
-        pitch = 0.22 - 0.06 * rb
-        yaw_tw = -0.22 * twist_sign * (1.0 - 0.25 * k)
-        squash = lerp(0.88, 1.03, k)
-        hop_y = 1.5 * rb
-        imp = 1.0 - k * 0.55
-    else:
-        k = smooth((u - 0.56) / 0.44)
-        lunge = lerp(1.0, 0.0, k)
-        paw_h = lerp(4.0, 3.2, k)
-        ext = lerp(1.0, 0.0, k)
-        pitch = lerp(0.22, 0.0, k)
-        yaw_tw = lerp(-0.22 * twist_sign, 0.0, k)
-        squash = lerp(1.03, 1.0, k)
-        hop_y = 0.0
-        imp = 0.0
+    # Undo the root transform so squash, twist and recoil cannot drag the planted paw.
+    gap = (tx - pose.root_x, ty - pose.root_y - 18.0, tz - pose.root_z)
+    x, y, z = _rot_pt(*gap, -pose.root_yaw, 0.0, 0.0)
+    x, y, z = _rot_pt(x, y, z, 0.0, 0.0, -pose.root_roll)
+    x, y, z = _rot_pt(x, y, z, 0.0, -pose.root_pitch, 0.0)
+    y = y / pose.root_squash + 18.0
 
-    lunge_pos = max(0.0, lunge)
-    pose.root_x = bx * lunge * far_boost
-    pose.root_z = bz * lunge * far_boost
-    pose.root_y = hop_y + (2.5 * ext if clip_id == "pawBoth" else 0.0)
-    pose.root_pitch = pitch
-    pose.root_yaw = yaw_tw
-    pose.root_squash = squash
-    pose.head_yaw = clamp(full[0] * 0.015, -0.28, 0.28) * max(0.0, ext)
-    pose.head_pitch = 0.12 * max(0.0, ext) - 0.06 * (u < 0.20)
-    pose.chest[1] = 17.5 - 2.2 * lunge_pos
-    pose.head[1] = 34.5 - 2.6 * lunge_pos
-    pose.shadow_scale = 1.0 + 0.08 * lunge_pos
+    for paw_side, name in ((-1.0, "leg_fl"), (1.0, "leg_fr")):
+        if both or side == paw_side:
+            paw_x = lerp(paw_side * (5.8 + 2.1 * coil), x + (3.6 * paw_side if both else 0.0), reach)
+            paw_y = lerp(3.2 + 15.0 * coil, y, reach) + 5.5 * arc + 4.0 * rebound * (1.0 - reach)
+            paw_z = lerp(6.2 - 3.0 * coil, z, reach)
+            pad = clamp(0.72 * coil + reach, 0.0, 1.0)
+            setattr(pose, name, [paw_x, paw_y, paw_z, pad, pad])
+        else:
+            setattr(pose, name, [paw_side * (5.8 + coil), 3.2, 6.2 - 1.5 * reach, 0.0, 0.0])
 
-    rel_x = clamp(full[0] - bx * far_boost, -12.0, 12.0)
-    rel_z = clamp(full[2] - bz * far_boost, 4.0, 16.0)
-
-    if clip_id == "pawLeft":
-        pose.root_roll = -0.15 * lunge
-        pose.leg_fl = [lerp(-5.8, rel_x, ext), paw_h, lerp(6.8, rel_z, ext), 1.0 if ext > 0.1 else 0.0, ext]
-        pose.leg_fr = [5.8, 3.2, 6.8 - 1.4 * lunge_pos, 0.0, 0.0]
-        pose.fx_impact_l = imp
-        pose.fx_impact_r = 0.0
-    elif clip_id == "pawRight":
-        pose.root_roll = 0.15 * lunge
-        pose.leg_fr = [lerp(5.8, rel_x, ext), paw_h, lerp(6.8, rel_z, ext), 1.0 if ext > 0.1 else 0.0, ext]
-        pose.leg_fl = [-5.8, 3.2, 6.8 - 1.4 * lunge_pos, 0.0, 0.0]
-        pose.fx_impact_r = imp
-        pose.fx_impact_l = 0.0
-    else:
-        pose.root_roll = 0.0
-        pose.leg_fl = [lerp(-5.8, rel_x - 3.6, ext), paw_h, lerp(6.8, rel_z, ext), 1.0 if ext > 0.1 else 0.0, ext]
-        pose.leg_fr = [lerp(5.8, rel_x + 3.6, ext), paw_h, lerp(6.8, rel_z, ext), 1.0 if ext > 0.1 else 0.0, ext]
-        pose.fx_impact_l = imp
-        pose.fx_impact_r = imp
+    pose.fx_impact_l = impact if side <= 0.0 else 0.0
+    pose.fx_impact_r = impact if side >= 0.0 else 0.0
+    pose.fx_phase = u
+    pose.active_paw = "both" if both else ("left" if side < 0.0 else "right")
 
 
 def paw_screen_offset(pose: Pose, scale: float, yaw: float) -> tuple[float, float]:
@@ -1103,22 +1072,47 @@ def paw_screen_offset(pose: Pose, scale: float, yaw: float) -> tuple[float, floa
 def _compute_tail(pose: Pose, coat: dict[str, Any]) -> list[tuple[float, float, float, float, float]]:
     segs = 12
     step = 3.1 * (0.45 if coat["id"] == "calico" else 1.0)
+    thickness = coat.get("tailThick", 1.0)
+    radii = []
+    for i in range(segs + 1):
+        f = i / segs
+        radii.append(lerp(5.4, 5.92, f) * thickness * (1.0 - 0.29 * smooth((f - 0.70) / 0.30)))
+
+    # World height is affine in local coordinates. Use the lower of the two
+    # renderer pivots (Cairo at 18, GL at 14) for the ground clearance test.
+    sin_pitch, cos_pitch = math.sin(pose.root_pitch), math.cos(pose.root_pitch)
+    sin_roll, cos_roll = math.sin(pose.root_roll), math.cos(pose.root_roll)
+    squash = pose.root_squash
+    up_x, up_y, up_z = sin_roll, cos_roll * cos_pitch, -cos_roll * sin_pitch
+    floor_offset = pose.root_y + min(14.0 * (1.0 - up_y * squash), 18.0 * (1.0 - up_y * squash))
+    radius_scale = math.sqrt(up_x ** 2 + (up_y * squash) ** 2 + up_z ** 2)
+
     x, y, z = pose.pelvis[0], pose.pelvis[1] + 1.5, pose.pelvis[2] - 7.8
-    yaw = math.pi + pose.tail_side
-    pitch = pose.tail_lift
     pts = []
     for i in range(segs + 1):
         f = i / segs
-        r = lerp(5.4, 6.2, f * 0.65) * coat.get("tailThick", 1.0) * (1.0 - (max(0.0, f - 0.86) / 0.14) ** 2 * 0.25)
-        pts.append((x, y, z, r, f))
-        w = math.sin(pose.tail_phase * 2.0 + f * 3.8) * pose.tail_wave
-        yaw += (pose.tail_curl_side / segs) + w * 0.07
-        pitch += pose.tail_curl_up / segs
+        r = radii[i]
+        neighbor_radius = max(r, radii[max(0, i - 1)], radii[min(segs, i + 1)])
+        clearance = neighbor_radius * max(1.0, radius_scale) + 0.45
+        if pose.tail_ground:
+            clearance = max(clearance, 4.0)
+        height = floor_offset + up_x * x + up_y * squash * y + up_z * z
+        # Round the contact over a small band. Keep the correction out of the
+        # integration so the free curve doesn't kink or creep up off the floor.
+        gap = clearance - height
+        lift = max(0.0, gap) + 0.25 * max(0.0, 1.0 - abs(gap)) ** 2
+        pts.append((x + up_x * lift, y + up_y * lift / squash, z + up_z * lift, r, f))
+
+        # Integrate the tangent at each segment midpoint: a steady root and
+        # progressively more bend and phase lag toward the tip.
+        mid = (i + 0.5) / segs
+        bend = mid * (0.64 + 0.36 * mid)
+        wave = pose.tail_wave * mid * math.sin(pose.tail_phase - 3.6 * mid)
+        yaw = math.pi + pose.tail_side + pose.tail_curl_side * bend + wave
+        pitch = pose.tail_lift + pose.tail_curl_up * bend + 0.32 * wave
         x += math.sin(yaw) * math.cos(pitch) * step
         z += math.cos(yaw) * math.cos(pitch) * step
         y += math.sin(pitch) * step
-        if pose.tail_ground and y < 4.0:
-            y = 4.0
     return pts
 
 
