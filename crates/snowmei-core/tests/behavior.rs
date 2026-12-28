@@ -25,6 +25,79 @@ fn step(state: &mut State, spot: [f64; 2], cfg: &Config) {
 }
 
 #[test]
+fn cursor_lock_sends_snowmei_to_rest_in_corner_and_unlock_wakes_her() {
+    for corner in ["bottom-right", "bottom-left"] {
+        let cfg = Config {
+            rest_on_lock: true,
+            rest_corner: corner.into(),
+            ..Config::default()
+        };
+        let mut state = settled(&cfg);
+        let center = [600.0, 450.0];
+        state.cursor = center;
+        state.cat = center;
+        // Raw evdev motion while compositor cursor stays pinned triggers lock rest.
+        for _ in 0..18 {
+            state.update_lock(center, 6.0, Some(7), SCREEN, &cfg);
+            step(&mut state, center, &cfg);
+        }
+        assert!(state.resting_corner, "expected lock rest for {corner}");
+        // Game clicks and scrolls should be ignored while locked.
+        state.tick(
+            0.01,
+            center,
+            SCREEN,
+            &cfg,
+            [PointerEvent::LeftDown, PointerEvent::ScrollDown],
+            |_| {},
+        );
+        assert!(state.resting_corner);
+        assert!(state.markers.is_empty());
+
+        let target = snowmei_core::state::rest_corner_pos(SCREEN, &cfg);
+        for _ in 0..240 {
+            state.update_lock(center, 0.0, Some(7), SCREEN, &cfg);
+            step(&mut state, center, &cfg);
+        }
+        assert!(
+            (state.cat[0] - target[0]).hypot(state.cat[1] - target[1]) < 4.0,
+            "{corner}: expected near {target:?}, got {:?}",
+            state.cat
+        );
+        assert!(matches!(state.clip, Clip::LieDown | Clip::Sleep));
+
+        // Moving the unlocked cursor wakes her straight back into pursuit.
+        let unlocked = [center[0] + 25.0, center[1]];
+        state.update_lock(unlocked, 25.0, Some(7), SCREEN, &cfg);
+        step(&mut state, unlocked, &cfg);
+        assert!(!state.resting_corner);
+        assert!(state.clip.is_gait());
+
+        // Switching focused window also exits lock rest immediately.
+        for _ in 0..18 {
+            state.update_lock(unlocked, 6.0, Some(7), SCREEN, &cfg);
+            step(&mut state, unlocked, &cfg);
+        }
+        assert!(state.resting_corner);
+        state.update_lock(unlocked, 0.0, Some(9), SCREEN, &cfg);
+        assert!(!state.resting_corner);
+    }
+}
+
+#[test]
+fn cursor_lock_ignores_bezel_edge_pushing() {
+    let cfg = Config::default();
+    let mut state = settled(&cfg);
+    let edge = [SCREEN[0] - 2.0, 450.0];
+    state.cursor = edge;
+    for _ in 0..10 {
+        state.update_lock(edge, 40.0, Some(7), SCREEN, &cfg);
+        step(&mut state, edge, &cfg);
+    }
+    assert!(!state.resting_corner);
+}
+
+#[test]
 fn roll_up_and_down_turn_in_opposite_directions() {
     let forward = Clip::Roll.pose(0.32);
     let backward = Clip::RollUp.pose(0.32);

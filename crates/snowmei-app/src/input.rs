@@ -13,6 +13,8 @@ const EV_REL: usize = 2;
 const BTN_LEFT: usize = 0x110;
 const BTN_RIGHT: usize = 0x111;
 const BTN_MIDDLE: usize = 0x112;
+const REL_X: usize = 0;
+const REL_Y: usize = 1;
 const REL_WHEEL: usize = 8;
 const EVENT_SIZE: usize = 2 * std::mem::size_of::<libc::c_long>() + 8;
 
@@ -62,6 +64,7 @@ fn verified_pointer(file: &File) -> bool {
 pub struct PointerDevices {
     files: Vec<(PathBuf, File)>,
     next_scan: Option<Instant>,
+    rel_motion: f64,
 }
 impl PointerDevices {
     fn refresh(&mut self) {
@@ -104,7 +107,13 @@ impl PointerDevices {
         !self.files.is_empty()
     }
 
+    pub fn take_rel_motion(&mut self) -> f64 {
+        std::mem::take(&mut self.rel_motion)
+    }
+
     pub fn drain(&mut self, now: Instant, events: &mut Vec<PointerEvent>) {
+        let mut rel_dx = 0.0_f64;
+        let mut rel_dy = 0.0_f64;
         self.files.retain_mut(|(_, file)| {
             let mut buf = [0; EVENT_SIZE * 32];
             for _ in 0..8 {
@@ -121,6 +130,14 @@ impl PointerDevices {
                     let code = u16::from_ne_bytes(raw[2..4].try_into().unwrap()) as usize;
                     let value = i32::from_ne_bytes(raw[4..8].try_into().unwrap());
                     let event = match (kind, code, value) {
+                        (EV_REL, REL_X, n) => {
+                            rel_dx += f64::from(n);
+                            continue;
+                        }
+                        (EV_REL, REL_Y, n) => {
+                            rel_dy += f64::from(n);
+                            continue;
+                        }
                         (EV_KEY, BTN_LEFT, 1) => PointerEvent::LeftDown,
                         (EV_KEY, BTN_LEFT, 0) => PointerEvent::LeftUp,
                         (EV_KEY, BTN_RIGHT, 1) => PointerEvent::RightDown,
@@ -134,6 +151,7 @@ impl PointerDevices {
             }
             true
         });
+        self.rel_motion += rel_dx.hypot(rel_dy);
         if self.next_scan.is_none_or(|time| now >= time) {
             self.refresh();
             self.next_scan = Some(now + Duration::from_secs(2));

@@ -222,7 +222,8 @@ impl Overlay<'_> {
         let reply = match command.to_ascii_lowercase().as_str() {
             "status" => {
                 json!({"ok": true, "paused": self.cfg.paused, "clip": self.state.clip.id(), "coat": self.cfg.coat,
-                "size": self.cfg.size, "output": self.output.name, "global_input": self.pointer.as_ref().is_some_and(PointerDevices::active)})
+                "size": self.cfg.size, "output": self.output.name, "resting": self.state.resting_corner,
+                "global_input": self.pointer.as_ref().is_some_and(PointerDevices::active)})
             }
             "reload" => {
                 self.reload();
@@ -301,10 +302,20 @@ impl Overlay<'_> {
         self.next_frame =
             now + period - Duration::from_nanos((late.as_nanos() % period.as_nanos()) as u64);
         self.last_frame = now;
-        if let Some(pointer) = &mut self.pointer {
+        let raw_motion = if let Some(pointer) = &mut self.pointer {
             pointer.drain(now, &mut self.events);
-        }
+            pointer.take_rel_motion()
+        } else {
+            0.0
+        };
         let cursor = self.output.local(self.poll.position());
+        self.state.update_lock(
+            cursor,
+            raw_motion,
+            self.poll.focused_window(),
+            self.output.size,
+            &self.cfg,
+        );
         let player = &mut self.player;
         self.state.tick(
             dt.as_secs_f64(),

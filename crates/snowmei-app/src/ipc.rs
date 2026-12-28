@@ -118,6 +118,14 @@ impl Fht {
         Ok([number("x")?, number("y")?])
     }
 
+    pub fn focused_window_id(&mut self) -> io::Result<Option<u64>> {
+        let reply = self.query("focused-window")?;
+        Ok(reply
+            .get("window")
+            .and_then(|w| w.get("id"))
+            .and_then(Value::as_u64))
+    }
+
     pub fn primary_output(&mut self) -> Output {
         let mut output = self.outputs();
         if output.is_empty() {
@@ -173,18 +181,22 @@ impl Fht {
 
 pub struct CursorPoll {
     latest: Arc<Mutex<[f64; 2]>>,
+    focused: Arc<Mutex<Option<u64>>>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 impl CursorPoll {
     pub fn start(mut fht: Fht, first: [f64; 2]) -> io::Result<Self> {
         let latest = Arc::new(Mutex::new(first));
+        let focused = Arc::new(Mutex::new(fht.focused_window_id().ok().flatten()));
         let stop = Arc::new(AtomicBool::new(false));
-        let (worker_latest, worker_stop) = (latest.clone(), stop.clone());
+        let (worker_latest, worker_focused, worker_stop) =
+            (latest.clone(), focused.clone(), stop.clone());
         let worker = thread::Builder::new()
             .name("snowmei-fht".into())
             .spawn(move || {
                 let mut connected = true;
+                let mut polls = 0u32;
                 while !worker_stop.load(Ordering::Relaxed) {
                     if !connected {
                         if let Ok(live) = Fht::discover() {
@@ -197,6 +209,12 @@ impl CursorPoll {
                     connected = match fht.cursor() {
                         Ok(pos) => {
                             *worker_latest.lock().unwrap() = pos;
+                            polls = polls.wrapping_add(1);
+                            if polls % 30 == 0 {
+                                if let Ok(win) = fht.focused_window_id() {
+                                    *worker_focused.lock().unwrap() = win;
+                                }
+                            }
                             true
                         }
                         Err(_) => false,
@@ -206,12 +224,16 @@ impl CursorPoll {
             })?;
         Ok(Self {
             latest,
+            focused,
             stop,
             worker: Some(worker),
         })
     }
     pub fn position(&self) -> [f64; 2] {
         *self.latest.lock().unwrap()
+    }
+    pub fn focused_window(&self) -> Option<u64> {
+        *self.focused.lock().unwrap()
     }
 }
 impl Drop for CursorPoll {

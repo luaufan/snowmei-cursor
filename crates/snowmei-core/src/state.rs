@@ -40,6 +40,7 @@ pub struct State {
     pub idle_time: f64,
     pub markers: Vec<Marker>,
     pub orbit_settling: bool,
+    pub resting_corner: bool,
     time: f64,
     next_flourish: f64,
     roll_until: f64,
@@ -53,6 +54,12 @@ pub struct State {
     blend: Option<Blend>,
     visible_pose: Option<Pose>,
     rng: u64,
+    lock_raw_motion: f64,
+    lock_window_start: f64,
+    lock_anchor: [f64; 2],
+    lock_focused_window: Option<u64>,
+    last_focused_window: Option<u64>,
+    corner_settled: bool,
 }
 
 impl State {
@@ -66,6 +73,7 @@ impl State {
             idle_time: 0.0,
             markers: Vec::new(),
             orbit_settling: false,
+            resting_corner: false,
             time: 0.0,
             next_flourish: 0.0,
             roll_until: 0.0,
@@ -79,6 +87,12 @@ impl State {
             blend: None,
             visible_pose: None,
             rng: seed,
+            lock_raw_motion: 0.0,
+            lock_window_start: 0.0,
+            lock_anchor: cursor,
+            lock_focused_window: None,
+            last_focused_window: None,
+            corner_settled: false,
         };
         state.next_flourish = state.random_between(7.5, 13.0);
         state
@@ -140,13 +154,79 @@ impl State {
         self.next_flourish = self.random_between(7.5, 12.0);
     }
 
+    /// Detect pointer lock from raw evdev motion while the compositor cursor stays pinned.
+    pub fn update_lock(
+        &mut self,
+        cursor: [f64; 2],
+        raw_motion: f64,
+        focused_window: Option<u64>,
+        bounds: [f64; 2],
+        cfg: &Config,
+    ) {
+        if !cfg.rest_on_lock {
+            self.resting_corner = false;
+            self.corner_settled = false;
+            self.lock_raw_motion = 0.0;
+            self.last_focused_window = focused_window;
+            return;
+        }
+        let focus_changed = self.last_focused_window != focused_window;
+        self.last_focused_window = focused_window;
+        let [dx, dy] = delta(cursor, self.lock_anchor);
+        let drift = dx.hypot(dy);
+        if self.resting_corner {
+            if drift >= 4.0 || focused_window != self.lock_focused_window {
+                self.resting_corner = false;
+                self.corner_settled = false;
+                self.lock_raw_motion = 0.0;
+                self.lock_anchor = cursor;
+                self.lock_window_start = self.time;
+                self.idle_time = 0.0;
+                if matches!(self.clip, Clip::Sleep | Clip::LieDown | Clip::WakeUp) {
+                    self.set_clip(Clip::Run, 0.0);
+                }
+            }
+            return;
+        }
+        // Ignore screen-edge pushing so resting against a bezel never triggers lock rest.
+        let near_edge = cursor[0] <= 10.0
+            || cursor[0] >= bounds[0] - 10.0
+            || cursor[1] <= 10.0
+            || cursor[1] >= bounds[1] - 10.0;
+        if near_edge || drift >= 2.0 || focus_changed {
+            self.lock_anchor = cursor;
+            self.lock_raw_motion = 0.0;
+            self.lock_window_start = self.time;
+            return;
+        }
+        if self.time - self.lock_window_start > 0.65 {
+            self.lock_window_start = self.time;
+            self.lock_raw_motion = 0.0;
+        }
+        self.lock_raw_motion += raw_motion;
+        if self.lock_raw_motion >= 30.0 && self.time - self.lock_window_start >= 0.14 {
+            self.resting_corner = true;
+            self.corner_settled = false;
+            self.lock_anchor = cursor;
+            self.lock_focused_window = focused_window;
+            self.lock_raw_motion = 0.0;
+            self.orbit_settling = false;
+            self.aim = None;
+            self.shake.clear();
+            self.roll_until = 0.0;
+            self.left_down = None;
+            self.dragging = false;
+            self.stop_hold = 0.0;
+        }
+    }
+
     fn pointer(&mut self, event: PointerEvent, cfg: &Config) -> Option<Sound> {
         use PointerEvent::*;
         if event == LeftUp {
             self.left_down = None;
             self.dragging = false;
         }
-        if cfg.paused {
+        if cfg.paused || self.resting_corner {
             return None;
         }
         match event {
@@ -215,6 +295,7 @@ impl State {
             cfg.moves.drag_hold && self.left_down.is_some_and(|down| self.time - down > 0.18);
 
         if cfg.moves.shake_tumble
+            && !self.resting_corner
             && moved > 1.0
             && self.clip != Clip::SpinFall
             && self.detect_shake()
@@ -225,6 +306,39 @@ impl State {
             }
         }
         self.advance_clip(dt);
+
+        if self.resting_corner {
+            let corner = rest_corner_pos(bounds, cfg);
+            let gap = delta(corner, self.cat);
+            let dist = gap[0].hypot(gap[1]);
+            let rate = match cfg.follow_mode.as_str() {
+                "instant" => 24.0,
+                "snappy" => 15.0,
+                _ => 10.0,
+            };
+            if dist > 6.0 && !self.corner_settled {
+                self.move_by(gap, response(rate, dt));
+                self.switch_gait(if dist > 140.0 { Clip::Run } else { Clip::Walk });
+                self.turn(gap[0].atan2(gap[1]), response(12.0, dt));
+            } else {
+                self.corner_settled = true;
+                self.move_by(gap, response(16.0, dt));
+                let inward = if cfg.rest_corner == "bottom-left" {
+                    0.42
+                } else {
+                    -0.42
+                };
+                self.turn(inward, response(6.0, dt));
+                if !matches!(self.clip, Clip::LieDown | Clip::Sleep) {
+                    self.trigger_move(Clip::LieDown, false);
+                }
+            }
+            for marker in &mut self.markers {
+                marker.age += dt;
+            }
+            self.markers.retain(|marker| marker.age < Marker::LIFETIME);
+            return;
+        }
 
         let [vx, vy] = &mut self.velocity;
         let vel_k = response(1.0 / 0.085, dt);
@@ -552,6 +666,16 @@ impl State {
 
 pub fn size(cfg: &Config) -> f64 {
     cfg.size.clamp(1.0, 2048.0)
+}
+pub fn rest_corner_pos([w, h]: [f64; 2], cfg: &Config) -> [f64; 2] {
+    let margin_x = (size(cfg) * 0.62).max(52.0);
+    let margin_y = (size(cfg) * 0.42).max(38.0);
+    let x = if cfg.rest_corner == "bottom-left" {
+        margin_x.min(w * 0.5)
+    } else {
+        (w - margin_x).max(w * 0.5)
+    };
+    [x, (h - margin_y).max(54.0)]
 }
 pub fn scale(cfg: &Config) -> f64 {
     size(cfg) / 82.0

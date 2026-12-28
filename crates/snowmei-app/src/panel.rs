@@ -360,6 +360,27 @@ unsafe fn form_fields(panel: &RefCell<Panel<'_>>, form: Ptr) {
             1.0,
         ),
     );
+    let lock_row = (gtk.gtk_box_new)(0, 10);
+    (gtk.gtk_box_append)(form, lock_row);
+    (gtk.gtk_box_append)(
+        lock_row,
+        checkbox(
+            panel,
+            c"Rest in corner on cursor lock",
+            cfg.rest_on_lock,
+            Action::Flag("rest_on_lock"),
+        ),
+    );
+    choose(
+        panel,
+        lock_row,
+        "rest_corner",
+        &cfg.rest_corner,
+        [
+            ("bottom-right", "Bottom right"),
+            ("bottom-left", "Bottom left"),
+        ],
+    );
 }
 
 unsafe fn choose(

@@ -26,6 +26,8 @@ pub struct Config {
     pub paused: bool,
     pub idle_sleep_sec: f64,
     pub global_input: bool,
+    pub rest_on_lock: bool,
+    pub rest_corner: String,
     pub moves: Moves,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -52,6 +54,8 @@ impl Default for Config {
             paused: false,
             idle_sleep_sec: 18.0,
             global_input: true,
+            rest_on_lock: true,
+            rest_corner: "bottom-right".into(),
             moves: Moves::default(),
             extra: Map::new(),
         }
