@@ -1,6 +1,8 @@
-//! Command-line and control-socket services shared by both binaries.
+//! Command-line, rendering, and control-socket services shared by the binaries.
 #![cfg(target_os = "linux")]
 pub mod control;
+pub mod ffi;
+pub mod gl;
 pub mod playback;
 
 use std::path::PathBuf;

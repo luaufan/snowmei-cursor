@@ -468,6 +468,17 @@ impl Renderer {
         }
     }
 
+    pub fn bgra_pixels(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.rgba.len());
+        for row in self.rgba.chunks_exact(self.size as usize * 4).rev() {
+            for px in row.as_chunks::<4>().0 {
+                // GPUI RenderImage expects straight-alpha BGRA bytes in top-down order.
+                out.extend([px[2], px[1], px[0], px[3]]);
+            }
+        }
+        out
+    }
+
     pub fn argb_rows(
         &self,
     ) -> impl DoubleEndedIterator<Item = impl Iterator<Item = [u8; 4]> + '_> + '_ {

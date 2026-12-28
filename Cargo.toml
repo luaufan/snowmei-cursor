@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/snowmei-core", "crates/snowmei-app"]
+members = ["crates/snowmei-core", "crates/snowmei-app", "crates/snowmei-settings"]
 resolver = "2"
 
 [workspace.package]

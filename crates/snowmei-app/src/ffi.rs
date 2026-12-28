@@ -51,6 +51,7 @@ impl Drop for Library {
 }
 
 /// Each local declaration names a symbol and gives its exact C ABI.
+#[macro_export]
 macro_rules! bindings {
     ($vis:vis struct $api:ident($soname:expr) { $(fn $name:ident($($arg:ty),* $(,)?) $(-> $ret:ty)?;)* }) => {
         #[allow(non_snake_case)]
@@ -73,4 +74,4 @@ macro_rules! bindings {
         }
     };
 }
-pub(crate) use bindings;
+pub use crate::bindings;

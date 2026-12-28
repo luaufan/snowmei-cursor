@@ -43,7 +43,7 @@ done
 if [ "$UNINSTALL" -eq 1 ]; then
     command -v systemctl >/dev/null 2>&1 && systemctl --user disable --now snowmei-cursor.service >/dev/null 2>&1 || true
     rm -rf "$SHARE_DIR"
-    rm -f "$BIN_DIR/snowmei-cursor" "$BIN_DIR/snowmei-cursor-app" "$BIN_DIR/snowmei-cursor-ctl"
+    rm -f "$BIN_DIR/snowmei-cursor" "$BIN_DIR/snowmei-cursor-app" "$BIN_DIR/snowmei-cursor-ctl" "$BIN_DIR/snowmei-settings"
     rm -f "$APP_DIR/snowmei-cursor.desktop"
     rm -f "$ICON_DIR/snowmei-cursor.png"
     rm -f "$UNIT_DIR/snowmei-cursor.service"
@@ -65,10 +65,11 @@ rm -rf "$SHARE_DIR"
 
 install -m 755 "$REPO_DIR/target/release/snowmei-cursor" "$BIN_DIR/snowmei-cursor"
 install -m 755 "$REPO_DIR/target/release/snowmei-cursor-ctl" "$BIN_DIR/snowmei-cursor-ctl"
+install -m 755 "$REPO_DIR/target/release/snowmei-settings" "$BIN_DIR/snowmei-settings"
 
 cat > "$BIN_DIR/snowmei-cursor-app" <<EOF
 #!/usr/bin/env sh
-exec "$BIN_DIR/snowmei-cursor" --app "\$@"
+exec "$BIN_DIR/snowmei-settings" "\$@"
 EOF
 chmod 755 "$BIN_DIR/snowmei-cursor-app"
 

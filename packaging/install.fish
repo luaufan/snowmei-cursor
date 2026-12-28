@@ -38,7 +38,7 @@ end
 if test $uninstall -eq 1
     systemctl --user disable --now snowmei-cursor.service 2>/dev/null; or true
     rm -rf "$share_dir"
-    rm -f "$bin_dir/snowmei-cursor" "$bin_dir/snowmei-cursor-app" "$bin_dir/snowmei-cursor-ctl"
+    rm -f "$bin_dir/snowmei-cursor" "$bin_dir/snowmei-cursor-app" "$bin_dir/snowmei-cursor-ctl" "$bin_dir/snowmei-settings"
     rm -f "$app_dir/snowmei-cursor.desktop"
     rm -f "$icon_dir/snowmei-cursor.png"
     rm -f "$unit_dir/snowmei-cursor.service"
@@ -59,8 +59,9 @@ rm -rf "$share_dir"
 
 install -m 755 "$repo_dir/target/release/snowmei-cursor" "$bin_dir/snowmei-cursor"
 install -m 755 "$repo_dir/target/release/snowmei-cursor-ctl" "$bin_dir/snowmei-cursor-ctl"
+install -m 755 "$repo_dir/target/release/snowmei-settings" "$bin_dir/snowmei-settings"
 
-printf '#!/usr/bin/env sh\nexec "%s/snowmei-cursor" --app "$@"\n' "$bin_dir" > "$bin_dir/snowmei-cursor-app"
+printf '#!/usr/bin/env sh\nexec "%s/snowmei-settings" "$@"\n' "$bin_dir" > "$bin_dir/snowmei-cursor-app"
 chmod 755 "$bin_dir/snowmei-cursor-app"
 
 cp "$repo_dir/assets/snowmei_sticker_hero.png" "$icon_dir/snowmei-cursor.png"

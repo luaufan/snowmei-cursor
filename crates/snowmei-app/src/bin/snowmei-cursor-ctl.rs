@@ -61,7 +61,28 @@ fn main() -> std::process::ExitCode {
             }
             Err(e) => show(Err(e)),
         },
-        "app" => launch(&[OsString::from("--app")]),
+        "app" => {
+            let sibling = std::env::current_exe()
+                .ok()
+                .map(|exe| exe.with_file_name("snowmei-settings"))
+                .filter(|path| path.is_file());
+            match sibling {
+                Some(path) => match control::start(&path, &[]) {
+                    Ok((child, log)) => {
+                        println!(
+                            "{}",
+                            serde_json::json!({"ok": true, "pid": child.id(), "log": log})
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => {
+                        eprintln!("Could not start Snowmei settings: {e}");
+                        ExitCode::FAILURE
+                    }
+                },
+                None => launch(&[OsString::from("--app")]),
+            }
+        }
         "stop" => {
             control::stop();
             println!("Stopped Snowmei overlay");

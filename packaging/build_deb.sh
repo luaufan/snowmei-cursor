@@ -26,10 +26,11 @@ mkdir -p "$REPO_DIR/dist" \
 
 install -m 755 "$REPO_DIR/target/release/snowmei-cursor" "$STAGE/usr/bin/snowmei-cursor"
 install -m 755 "$REPO_DIR/target/release/snowmei-cursor-ctl" "$STAGE/usr/bin/snowmei-cursor-ctl"
+install -m 755 "$REPO_DIR/target/release/snowmei-settings" "$STAGE/usr/bin/snowmei-settings"
 
 cat > "$STAGE/usr/bin/snowmei-cursor-app" <<EOF
 #!/usr/bin/env sh
-exec /usr/bin/snowmei-cursor --app "\$@"
+exec /usr/bin/snowmei-settings "\$@"
 EOF
 chmod 755 "$STAGE/usr/bin/snowmei-cursor-app"
 

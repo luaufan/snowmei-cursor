@@ -22,8 +22,9 @@ mkdir -p "$repo_dir/dist" \
 
 install -m 755 "$repo_dir/target/release/snowmei-cursor" "$stage/usr/bin/snowmei-cursor"
 install -m 755 "$repo_dir/target/release/snowmei-cursor-ctl" "$stage/usr/bin/snowmei-cursor-ctl"
+install -m 755 "$repo_dir/target/release/snowmei-settings" "$stage/usr/bin/snowmei-settings"
 
-printf '#!/usr/bin/env sh\nexec /usr/bin/snowmei-cursor --app "$@"\n' > "$stage/usr/bin/snowmei-cursor-app"
+printf '#!/usr/bin/env sh\nexec /usr/bin/snowmei-settings "$@"\n' > "$stage/usr/bin/snowmei-cursor-app"
 chmod 755 "$stage/usr/bin/snowmei-cursor-app"
 
 cp "$repo_dir/assets/snowmei_sticker_hero.png" "$stage/usr/share/icons/hicolor/256x256/apps/$pkg.png"

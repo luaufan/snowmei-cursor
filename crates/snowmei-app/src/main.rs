@@ -3,10 +3,6 @@
 #[cfg(target_os = "linux")]
 mod fallback;
 #[cfg(target_os = "linux")]
-mod ffi;
-#[cfg(target_os = "linux")]
-mod gl;
-#[cfg(target_os = "linux")]
 mod gtk;
 #[cfg(target_os = "linux")]
 mod input;
@@ -21,7 +17,7 @@ mod panel;
 #[cfg(target_os = "linux")]
 mod qa;
 #[cfg(target_os = "linux")]
-use snowmei_app::runtime_dir;
+use snowmei_app::{ffi, gl, runtime_dir};
 
 #[cfg(target_os = "linux")]
 use snowmei_core::config::{config_path, Config};
