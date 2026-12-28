@@ -221,8 +221,17 @@ impl Overlay<'_> {
         let command = parts.next().unwrap_or("");
         let reply = match command.to_ascii_lowercase().as_str() {
             "status" => {
+                let resting_mode = if self.state.resting_corner {
+                    Some("lock")
+                } else if self.state.resting_video {
+                    Some("video")
+                } else {
+                    None
+                };
                 json!({"ok": true, "paused": self.cfg.paused, "clip": self.state.clip.id(), "coat": self.cfg.coat,
-                "size": self.cfg.size, "output": self.output.name, "resting": self.state.resting_corner,
+                "size": self.cfg.size, "output": self.output.name,
+                "resting": self.state.resting_corner || self.state.resting_video,
+                "resting_mode": resting_mode,
                 "global_input": self.pointer.as_ref().is_some_and(PointerDevices::active)})
             }
             "reload" => {
@@ -309,11 +318,18 @@ impl Overlay<'_> {
             0.0
         };
         let cursor = self.output.local(self.poll.position());
+        let focused = self.poll.focused_window();
         self.state.update_lock(
             cursor,
             raw_motion,
-            self.poll.focused_window(),
+            focused.map(|w| w.id),
             self.output.size,
+            &self.cfg,
+        );
+        self.state.update_video_rest(
+            cursor,
+            focused.map(|w| w.id),
+            focused.is_some_and(|w| w.fullscreen),
             &self.cfg,
         );
         let player = &mut self.player;

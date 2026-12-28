@@ -98,6 +98,55 @@ fn cursor_lock_ignores_bezel_edge_pushing() {
 }
 
 #[test]
+fn fullscreen_video_rests_at_any_screen_position_and_exits_cleanly() {
+    for (pos_id, _) in snowmei_core::state::REST_POSITIONS {
+        let cfg = Config {
+            rest_on_video: true,
+            video_rest_position: pos_id.into(),
+            video_idle_sec: 1.0,
+            ..Config::default()
+        };
+        let mut state = settled(&cfg);
+        let spot = [600.0, 450.0];
+        state.cursor = spot;
+        state.cat = spot;
+        // Non-fullscreen idle does not trigger video rest.
+        for _ in 0..120 {
+            state.update_video_rest(spot, Some(5), false, &cfg);
+            step(&mut state, spot, &cfg);
+        }
+        assert!(!state.resting_video, "{pos_id}: non-fullscreen triggered");
+
+        // Fullscreen idle triggers video rest after video_idle_sec.
+        for _ in 0..120 {
+            state.update_video_rest(spot, Some(5), true, &cfg);
+            step(&mut state, spot, &cfg);
+        }
+        assert!(state.resting_video, "{pos_id}: fullscreen did not rest");
+        assert_eq!(state.active_rest_position(&cfg), Some(pos_id));
+
+        let target = snowmei_core::state::rest_spot_pos(SCREEN, pos_id, &cfg);
+        assert!(target[0] > 0.0 && target[0] < SCREEN[0]);
+        assert!(target[1] > 0.0 && target[1] < SCREEN[1]);
+        for _ in 0..240 {
+            state.update_video_rest(spot, Some(5), true, &cfg);
+            step(&mut state, spot, &cfg);
+        }
+        assert!(
+            (state.cat[0] - target[0]).hypot(state.cat[1] - target[1]) < 4.0,
+            "{pos_id}: expected near {target:?}, got {:?}",
+            state.cat
+        );
+        assert!(matches!(state.clip, Clip::LieDown | Clip::Sleep));
+
+        // Leaving fullscreen wakes immediately.
+        state.update_video_rest(spot, Some(5), false, &cfg);
+        assert!(!state.resting_video);
+        assert!(state.clip.is_gait());
+    }
+}
+
+#[test]
 fn roll_up_and_down_turn_in_opposite_directions() {
     let forward = Clip::Roll.pose(0.32);
     let backward = Clip::RollUp.pose(0.32);

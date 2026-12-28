@@ -372,17 +372,9 @@ pub fn markers(cr: &Canvas<'_>, state: &State, cfg: &Config) {
         }
         cr.restore();
     }
-    let [x, y] = if state.resting_corner {
-        let sign = if cfg.rest_corner == "bottom-left" {
-            1.0
-        } else {
-            -1.0
-        };
-        let scale = snowmei_core::state::scale(cfg);
-        [
-            state.cat[0] + sign * 24.0 * scale,
-            state.cat[1] + 4.0 * scale,
-        ]
+    let [x, y] = if let Some(pos) = state.active_rest_position(cfg) {
+        let [ox, oy] = snowmei_core::state::rest_dot_offset(pos, snowmei_core::state::scale(cfg));
+        [state.cat[0] + ox, state.cat[1] + oy]
     } else {
         state.cursor
     };

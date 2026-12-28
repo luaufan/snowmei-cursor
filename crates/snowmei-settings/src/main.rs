@@ -28,6 +28,7 @@ mod app {
         audio::Sound,
         config::{Config, config_path},
         rig::{CLIPS, COATS, Clip, Coat},
+        state::REST_POSITIONS,
     };
     use std::{
         io::ErrorKind,
@@ -52,6 +53,7 @@ mod app {
         running: bool,
         paused: bool,
         resting: bool,
+        resting_mode: Option<String>,
         clip: String,
         output: String,
         global_input: bool,
@@ -64,6 +66,7 @@ mod app {
                     running: true,
                     paused: v["paused"] == true,
                     resting: v["resting"] == true,
+                    resting_mode: v["resting_mode"].as_str().map(str::to_string),
                     clip: v["clip"].as_str().unwrap_or("idle").to_string(),
                     output: v["output"].as_str().unwrap_or("default").to_string(),
                     global_input: v["global_input"] == true,
@@ -72,6 +75,7 @@ mod app {
                     running: false,
                     paused: false,
                     resting: false,
+                    resting_mode: None,
                     clip: String::new(),
                     output: String::new(),
                     global_input: false,
@@ -98,11 +102,13 @@ mod app {
         marker_select: Entity<SelectState>,
         marker_color_select: Entity<SelectState>,
         rest_corner_select: Entity<SelectState>,
+        video_pos_select: Entity<SelectState>,
         size_slider: Entity<SliderState>,
         offset_x_slider: Entity<SliderState>,
         offset_y_slider: Entity<SliderState>,
         volume_slider: Entity<SliderState>,
         sleep_slider: Entity<SliderState>,
+        video_idle_slider: Entity<SliderState>,
         _subs: Vec<Subscription>,
     }
 
@@ -181,12 +187,22 @@ mod app {
                 &mut subs,
             );
             let rest_corner_select = make_select(
-                [
-                    SelectItem::new("bottom-right", "Bottom right"),
-                    SelectItem::new("bottom-left", "Bottom left"),
-                ],
+                REST_POSITIONS
+                    .into_iter()
+                    .map(|(id, label)| SelectItem::new(id, label)),
                 &cfg.rest_corner,
                 "rest_corner",
+                false,
+                window,
+                cx,
+                &mut subs,
+            );
+            let video_pos_select = make_select(
+                REST_POSITIONS
+                    .into_iter()
+                    .map(|(id, label)| SelectItem::new(id, label)),
+                &cfg.video_rest_position,
+                "video_rest_position",
                 false,
                 window,
                 cx,
@@ -234,6 +250,16 @@ mod app {
                 cx,
                 &mut subs,
             );
+            let video_idle_slider = make_slider(
+                0.5,
+                15.,
+                0.5,
+                cfg.video_idle_sec as f32,
+                "video_idle_sec",
+                1.0,
+                cx,
+                &mut subs,
+            );
 
             // Animate the live 3D preview and poll overlay status smoothly.
             cx.spawn(async move |this, cx| {
@@ -272,11 +298,13 @@ mod app {
                 marker_select,
                 marker_color_select,
                 rest_corner_select,
+                video_pos_select,
                 size_slider,
                 offset_x_slider,
                 offset_y_slider,
                 volume_slider,
                 sleep_slider,
+                video_idle_slider,
                 _subs: subs,
             }
         }
@@ -412,6 +440,40 @@ mod app {
             self.preview_time = 0.0;
             let _ = control::request(&format!("trigger {}", clip.id()));
             self.status = OverlayStatus::poll();
+            cx.notify();
+        }
+
+        fn reset_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+            let defaults = Config::default();
+            if let Err(err) = defaults.save(&self.path) {
+                self.error = Some(err.to_string());
+                cx.notify();
+                return;
+            }
+            self.cfg = defaults.clone();
+            self.error = None;
+            for (select, val) in [
+                (&self.coat_select, &defaults.coat),
+                (&self.anchor_select, &defaults.anchor),
+                (&self.follow_select, &defaults.follow_mode),
+                (&self.marker_select, &defaults.click_marker),
+                (&self.marker_color_select, &defaults.marker_color),
+                (&self.rest_corner_select, &defaults.rest_corner),
+                (&self.video_pos_select, &defaults.video_rest_position),
+            ] {
+                let value = val.clone();
+                select.update(cx, |s, cx| s.set_value(Some(value.into()), window, cx));
+            }
+            for (slider, val) in [
+                (&self.size_slider, defaults.size as f32),
+                (&self.offset_x_slider, defaults.offset_x as f32),
+                (&self.offset_y_slider, defaults.offset_y as f32),
+                (&self.volume_slider, (defaults.sound_volume * 100.0) as f32),
+                (&self.sleep_slider, defaults.idle_sleep_sec as f32),
+                (&self.video_idle_slider, defaults.video_idle_sec as f32),
+            ] {
+                slider.update(cx, |s, cx| s.set_value(SliderValue::Single(val), window, cx));
+            }
             cx.notify();
         }
 
@@ -564,8 +626,13 @@ mod app {
                     BadgeVariant::Outline,
                 )
             } else if self.status.resting {
+                let kind = match self.status.resting_mode.as_deref() {
+                    Some("video") => "Video rest",
+                    Some("lock") => "Lock rest",
+                    _ => "Resting",
+                };
                 (
-                    format!("Resting · {}", self.status.output),
+                    format!("{kind} · {}", self.status.output),
                     BadgeVariant::Secondary,
                 )
             } else {
@@ -958,7 +1025,7 @@ mod app {
                         .flex()
                         .flex_col()
                         .gap(px(12.))
-                        .child(section_title("Idle & Game Cursor Lock", &theme))
+                        .child(section_title("Idle, Game Lock & Video", &theme))
                         .child(slider_row(
                             "Sleep after (s)",
                             format!("{:.0} s", self.cfg.idle_sleep_sec),
@@ -967,7 +1034,7 @@ mod app {
                         ))
                         .child(switch_row(
                             "flag.rest_on_lock",
-                            "Rest in corner on cursor lock",
+                            "Rest on game cursor lock",
                             self.cfg.rest_on_lock,
                             "rest_on_lock",
                             false,
@@ -979,11 +1046,62 @@ mod app {
                                 .flex()
                                 .flex_col()
                                 .gap(px(6.))
-                                .child(field_label("Rest corner", &theme))
+                                .child(field_label("Cursor lock resting spot", &theme))
                                 .child(
                                     Select::new(&self.rest_corner_select)
-                                        .aria_label("Rest corner"),
+                                        .aria_label("Cursor lock resting spot"),
                                 ),
+                        )
+                        .child(Separator::new("sep.video"))
+                        .child(switch_row(
+                            "flag.rest_on_video",
+                            "Rest during fullscreen video",
+                            self.cfg.rest_on_video,
+                            "rest_on_video",
+                            false,
+                            &theme,
+                            cx,
+                        ))
+                        .child(slider_row(
+                            "Video idle delay (s)",
+                            format!("{:.1} s", self.cfg.video_idle_sec),
+                            &self.video_idle_slider,
+                            &theme,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(field_label("Video resting spot", &theme))
+                                .child(
+                                    Select::new(&self.video_pos_select)
+                                        .aria_label("Video resting spot"),
+                                ),
+                        ),
+                )
+                .child(Separator::new("sep.reset"))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.colors.muted_foreground)
+                                .child("Restore all Snowmei settings to factory defaults."),
+                        )
+                        .child(
+                            Button::new("settings.reset")
+                                .size(ButtonSize::Sm)
+                                .variant(ButtonVariant::Outline)
+                                .label("Reset to defaults")
+                                .aria_label("Reset all settings to defaults")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.reset_defaults(window, cx);
+                                })),
                         ),
                 );
 

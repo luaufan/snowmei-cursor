@@ -376,10 +376,7 @@ unsafe fn form_fields(panel: &RefCell<Panel<'_>>, form: Ptr) {
         lock_row,
         "rest_corner",
         &cfg.rest_corner,
-        [
-            ("bottom-right", "Bottom right"),
-            ("bottom-left", "Bottom left"),
-        ],
+        snowmei_core::state::REST_POSITIONS,
     );
 }
 

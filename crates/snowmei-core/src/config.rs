@@ -28,6 +28,9 @@ pub struct Config {
     pub global_input: bool,
     pub rest_on_lock: bool,
     pub rest_corner: String,
+    pub rest_on_video: bool,
+    pub video_rest_position: String,
+    pub video_idle_sec: f64,
     pub moves: Moves,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -56,6 +59,9 @@ impl Default for Config {
             global_input: true,
             rest_on_lock: true,
             rest_corner: "bottom-right".into(),
+            rest_on_video: true,
+            video_rest_position: "bottom-right".into(),
+            video_idle_sec: 2.5,
             moves: Moves::default(),
             extra: Map::new(),
         }

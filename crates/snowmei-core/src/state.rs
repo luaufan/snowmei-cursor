@@ -41,6 +41,7 @@ pub struct State {
     pub markers: Vec<Marker>,
     pub orbit_settling: bool,
     pub resting_corner: bool,
+    pub resting_video: bool,
     time: f64,
     next_flourish: f64,
     roll_until: f64,
@@ -59,6 +60,10 @@ pub struct State {
     lock_anchor: [f64; 2],
     lock_focused_window: Option<u64>,
     last_focused_window: Option<u64>,
+    video_idle_start: f64,
+    video_anchor: [f64; 2],
+    video_focused_window: Option<u64>,
+    last_video_window: Option<u64>,
     corner_settled: bool,
 }
 
@@ -74,6 +79,7 @@ impl State {
             markers: Vec::new(),
             orbit_settling: false,
             resting_corner: false,
+            resting_video: false,
             time: 0.0,
             next_flourish: 0.0,
             roll_until: 0.0,
@@ -92,6 +98,10 @@ impl State {
             lock_anchor: cursor,
             lock_focused_window: None,
             last_focused_window: None,
+            video_idle_start: 0.0,
+            video_anchor: cursor,
+            video_focused_window: None,
+            last_video_window: None,
             corner_settled: false,
         };
         state.next_flourish = state.random_between(7.5, 13.0);
@@ -220,13 +230,75 @@ impl State {
         }
     }
 
+    /// Detect fullscreen video/media playback where the player auto-hides an idle cursor.
+    pub fn update_video_rest(
+        &mut self,
+        cursor: [f64; 2],
+        focused_window: Option<u64>,
+        fullscreen: bool,
+        cfg: &Config,
+    ) {
+        if !cfg.rest_on_video {
+            self.resting_video = false;
+            self.last_video_window = focused_window;
+            return;
+        }
+        let focus_changed = self.last_video_window != focused_window;
+        self.last_video_window = focused_window;
+        let [dx, dy] = delta(cursor, self.video_anchor);
+        let drift = dx.hypot(dy);
+        if self.resting_video {
+            if !fullscreen || drift >= 4.0 || focused_window != self.video_focused_window {
+                self.resting_video = false;
+                if !self.resting_corner {
+                    self.corner_settled = false;
+                    self.idle_time = 0.0;
+                    if matches!(self.clip, Clip::Sleep | Clip::LieDown | Clip::WakeUp) {
+                        self.set_clip(Clip::Run, 0.0);
+                    }
+                }
+                self.video_anchor = cursor;
+                self.video_idle_start = self.time;
+            }
+            return;
+        }
+        if !fullscreen || drift >= 2.0 || focus_changed {
+            self.video_anchor = cursor;
+            self.video_idle_start = self.time;
+            return;
+        }
+        let delay = cfg.video_idle_sec.clamp(0.5, 30.0);
+        if self.time - self.video_idle_start >= delay {
+            self.resting_video = true;
+            self.corner_settled = false;
+            self.video_focused_window = focused_window;
+            self.orbit_settling = false;
+            self.aim = None;
+            self.shake.clear();
+            self.roll_until = 0.0;
+            self.left_down = None;
+            self.dragging = false;
+            self.stop_hold = 0.0;
+        }
+    }
+
+    pub fn active_rest_position<'a>(&self, cfg: &'a Config) -> Option<&'a str> {
+        if self.resting_corner {
+            Some(&cfg.rest_corner)
+        } else if self.resting_video {
+            Some(&cfg.video_rest_position)
+        } else {
+            None
+        }
+    }
+
     fn pointer(&mut self, event: PointerEvent, cfg: &Config) -> Option<Sound> {
         use PointerEvent::*;
         if event == LeftUp {
             self.left_down = None;
             self.dragging = false;
         }
-        if cfg.paused || self.resting_corner {
+        if cfg.paused || self.resting_corner || self.resting_video {
             return None;
         }
         match event {
@@ -296,6 +368,7 @@ impl State {
 
         if cfg.moves.shake_tumble
             && !self.resting_corner
+            && !self.resting_video
             && moved > 1.0
             && self.clip != Clip::SpinFall
             && self.detect_shake()
@@ -307,8 +380,8 @@ impl State {
         }
         self.advance_clip(dt);
 
-        if self.resting_corner {
-            let corner = rest_corner_pos(bounds, cfg);
+        if let Some(rest_pos) = self.active_rest_position(cfg) {
+            let corner = rest_spot_pos(bounds, rest_pos, cfg);
             let gap = delta(corner, self.cat);
             let dist = gap[0].hypot(gap[1]);
             let rate = match cfg.follow_mode.as_str() {
@@ -323,12 +396,7 @@ impl State {
             } else {
                 self.corner_settled = true;
                 self.move_by(gap, response(16.0, dt));
-                let inward = if cfg.rest_corner == "bottom-left" {
-                    0.42
-                } else {
-                    -0.42
-                };
-                self.turn(inward, response(6.0, dt));
+                self.turn(rest_inward_yaw(rest_pos), response(6.0, dt));
                 if !matches!(self.clip, Clip::LieDown | Clip::Sleep) {
                     self.trigger_move(Clip::LieDown, false);
                 }
@@ -667,15 +735,60 @@ impl State {
 pub fn size(cfg: &Config) -> f64 {
     cfg.size.clamp(1.0, 2048.0)
 }
-pub fn rest_corner_pos([w, h]: [f64; 2], cfg: &Config) -> [f64; 2] {
-    let margin_x = (size(cfg) * 0.62).max(52.0);
-    let margin_y = (size(cfg) * 0.42).max(38.0);
-    let x = if cfg.rest_corner == "bottom-left" {
-        margin_x.min(w * 0.5)
+pub const REST_POSITIONS: [(&str, &str); 9] = [
+    ("top-left", "Top left"),
+    ("top-center", "Top center"),
+    ("top-right", "Top right"),
+    ("middle-left", "Middle left"),
+    ("center", "Center"),
+    ("middle-right", "Middle right"),
+    ("bottom-left", "Bottom left"),
+    ("bottom-center", "Bottom center"),
+    ("bottom-right", "Bottom right"),
+];
+
+pub fn rest_spot_pos([w, h]: [f64; 2], pos: &str, cfg: &Config) -> [f64; 2] {
+    let mx = (size(cfg) * 0.62).max(52.0);
+    let my_top = (size(cfg) * 0.85).max(76.0);
+    let my_bot = (size(cfg) * 0.42).max(38.0);
+    let left = mx.min(w * 0.5);
+    let right = (w - mx).max(w * 0.5);
+    let top = my_top.min(h * 0.5);
+    let bottom = (h - my_bot).max(h * 0.5);
+    let x = if pos.ends_with("left") {
+        left
+    } else if pos.ends_with("right") {
+        right
     } else {
-        (w - margin_x).max(w * 0.5)
+        w * 0.5
     };
-    [x, (h - margin_y).max(54.0)]
+    let y = if pos.starts_with("top") {
+        top
+    } else if pos.starts_with("bottom") {
+        bottom
+    } else {
+        h * 0.5
+    };
+    [x, y]
+}
+
+pub fn rest_inward_yaw(pos: &str) -> f64 {
+    if pos.ends_with("left") {
+        0.42
+    } else if pos.ends_with("right") {
+        -0.42
+    } else {
+        0.0
+    }
+}
+
+pub fn rest_dot_offset(pos: &str, scale: f64) -> [f64; 2] {
+    let sign = if pos.ends_with("left") { 1.0 } else { -1.0 };
+    [sign * 24.0 * scale, 4.0 * scale]
+}
+
+pub fn rest_corner_pos(bounds: [f64; 2], cfg: &Config) -> [f64; 2] {
+    rest_spot_pos(bounds, &cfg.rest_corner, cfg)
 }
 pub fn scale(cfg: &Config) -> f64 {
     size(cfg) / 82.0

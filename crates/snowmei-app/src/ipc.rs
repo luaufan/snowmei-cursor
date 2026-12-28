@@ -36,6 +36,12 @@ pub struct Fht {
     pub path: PathBuf,
     stream: BufReader<UnixStream>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FocusedWindow {
+    pub id: u64,
+    pub fullscreen: bool,
+}
+
 impl Fht {
     pub fn discover() -> io::Result<Self> {
         let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-1".into());
@@ -118,12 +124,19 @@ impl Fht {
         Ok([number("x")?, number("y")?])
     }
 
-    pub fn focused_window_id(&mut self) -> io::Result<Option<u64>> {
+    pub fn focused_window(&mut self) -> io::Result<Option<FocusedWindow>> {
         let reply = self.query("focused-window")?;
-        Ok(reply
-            .get("window")
-            .and_then(|w| w.get("id"))
-            .and_then(Value::as_u64))
+        let Some(win) = reply.get("window") else {
+            return Ok(None);
+        };
+        let Some(id) = win.get("id").and_then(Value::as_u64) else {
+            return Ok(None);
+        };
+        let fullscreen = win
+            .get("fullscreened")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok(Some(FocusedWindow { id, fullscreen }))
     }
 
     pub fn primary_output(&mut self) -> Output {
@@ -181,14 +194,14 @@ impl Fht {
 
 pub struct CursorPoll {
     latest: Arc<Mutex<[f64; 2]>>,
-    focused: Arc<Mutex<Option<u64>>>,
+    focused: Arc<Mutex<Option<FocusedWindow>>>,
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
 impl CursorPoll {
     pub fn start(mut fht: Fht, first: [f64; 2]) -> io::Result<Self> {
         let latest = Arc::new(Mutex::new(first));
-        let focused = Arc::new(Mutex::new(fht.focused_window_id().ok().flatten()));
+        let focused = Arc::new(Mutex::new(fht.focused_window().ok().flatten()));
         let stop = Arc::new(AtomicBool::new(false));
         let (worker_latest, worker_focused, worker_stop) =
             (latest.clone(), focused.clone(), stop.clone());
@@ -211,7 +224,7 @@ impl CursorPoll {
                             *worker_latest.lock().unwrap() = pos;
                             polls = polls.wrapping_add(1);
                             if polls % 30 == 0 {
-                                if let Ok(win) = fht.focused_window_id() {
+                                if let Ok(win) = fht.focused_window() {
                                     *worker_focused.lock().unwrap() = win;
                                 }
                             }
@@ -232,7 +245,7 @@ impl CursorPoll {
     pub fn position(&self) -> [f64; 2] {
         *self.latest.lock().unwrap()
     }
-    pub fn focused_window(&self) -> Option<u64> {
+    pub fn focused_window(&self) -> Option<FocusedWindow> {
         *self.focused.lock().unwrap()
     }
 }
