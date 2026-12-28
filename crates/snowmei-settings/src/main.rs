@@ -989,17 +989,27 @@ mod app {
 
             div()
                 .size_full()
+                .min_h_0()
+                .overflow_hidden()
                 .flex()
                 .gap(px(20.))
                 .p(px(20.))
                 .bg(theme.colors.background)
                 .text_color(theme.colors.foreground)
                 .font_family(theme.fonts.body.clone())
-                .child(left_col)
+                .child(
+                    div().w(px(312.)).h_full().min_h_0().flex_shrink_0().child(
+                        ScrollArea::new("left.scroll")
+                            .size_full()
+                            .aria_label("Preview and animations")
+                            .child(left_col.pr(px(12.)).pb(px(16.))),
+                    ),
+                )
                 .child(Separator::new("sep.cols").vertical())
                 .child(
-                    div().flex_1().h_full().min_h_0().child(
+                    div().flex_1().h_full().min_h_0().min_w_0().child(
                         ScrollArea::new("settings.scroll")
+                            .size_full()
                             .aria_label("Snowmei settings")
                             .child(right_content),
                     ),
