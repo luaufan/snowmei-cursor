@@ -289,9 +289,31 @@ impl State {
             locked = false;
         }
 
+        let rate = match cfg.follow_mode.as_str() {
+            "instant" => 34.0,
+            "snappy" => 17.0,
+            _ => 8.0,
+        };
+        let alpha = response(rate, dt);
+
         if locked {
             if self.clip == Clip::SpinFall {
                 self.shake.clear();
+            } else if self.clip.is_roll() {
+                // Keep tumbling through the scroll clip while chasing the cursor.
+                self.move_by(gap, alpha);
+                let [hx, hy] = if speed > 45.0 { self.velocity } else { gap };
+                if dist > 8.0 || speed > 55.0 {
+                    self.idle_time = 0.0;
+                    if hx.hypot(hy) > 3.0 {
+                        self.turn(hx.atan2(hy), response(12.0, dt));
+                    }
+                } else if paw {
+                    let [x, y] = delta(cursor, self.cat);
+                    if x.hypot(y) > 2.0 {
+                        self.turn(x.atan2(y), response(5.0, dt));
+                    }
+                }
             } else if self.clip.is_swat() || self.clip == Clip::Meow {
                 let yaw = if paw {
                     self.move_by(gap, response(26.0, dt));
@@ -318,12 +340,6 @@ impl State {
             } else {
                 dist > 8.0 || speed > 55.0
             };
-            let rate = match cfg.follow_mode.as_str() {
-                "instant" => 34.0,
-                "snappy" => 17.0,
-                _ => 8.0,
-            };
-            let alpha = response(rate, dt);
             if cfg.moves.walk_run && want_move && !self.orbit_settling && self.clip != Clip::Sleep {
                 self.stop_hold = 0.0;
                 self.move_by(gap, alpha);

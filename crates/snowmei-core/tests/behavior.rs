@@ -33,6 +33,30 @@ fn roll_up_and_down_turn_in_opposite_directions() {
 }
 
 #[test]
+fn scrolling_rolls_keep_following_the_cursor() {
+    for (event, clip) in [
+        (PointerEvent::ScrollDown, Clip::Roll),
+        (PointerEvent::ScrollUp, Clip::RollUp),
+    ] {
+        let cfg = Config::default();
+        let mut state = settled(&cfg);
+        let start = state.cat;
+        let moved = [DOT[0] + 220.0, DOT[1] + 80.0];
+        state.tick(0.01, moved, SCREEN, &cfg, [event], |_| {});
+        assert_eq!(state.clip, clip);
+        for _ in 0..20 {
+            step(&mut state, moved, &cfg);
+        }
+        assert_eq!(state.clip, clip);
+        assert!(
+            state.cat[0] > start[0] + 100.0 && state.cat[1] > start[1] + 30.0,
+            "{clip:?} failed to follow cursor: start={start:?}, cat={:?}",
+            state.cat
+        );
+    }
+}
+
+#[test]
 fn blend_angles_cross_the_wrap_on_the_short_arc() {
     let a = Pose {
         root_yaw: 170.0 * rig::DEG,

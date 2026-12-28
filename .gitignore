@@ -1,19 +1,10 @@
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-.venv/
-venv/
+# Rust build output
+/target/
 
-# Build & packaging outputs
+# Packaging outputs
 build/
 dist/
 *.deb
-*.whl
-*.tar.gz
-
-# XCursor build workspace
-desktop/xcursor/_work/
 
 # Runtime logs & temp files
 *.log
