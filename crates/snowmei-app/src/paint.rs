@@ -372,7 +372,20 @@ pub fn markers(cr: &Canvas<'_>, state: &State, cfg: &Config) {
         }
         cr.restore();
     }
-    let [x, y] = state.cursor;
+    let [x, y] = if state.resting_corner {
+        let sign = if cfg.rest_corner == "bottom-left" {
+            1.0
+        } else {
+            -1.0
+        };
+        let scale = snowmei_core::state::scale(cfg);
+        [
+            state.cat[0] + sign * 24.0 * scale,
+            state.cat[1] + 4.0 * scale,
+        ]
+    } else {
+        state.cursor
+    };
     if cfg.anchor == "paw" {
         cr.color([0.99, 0.99, 0.98], 1.0);
         cr.circle(x, y, 7.5 * size);
