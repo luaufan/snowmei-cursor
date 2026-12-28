@@ -98,6 +98,12 @@ struct Context {
 
 impl Context {
     fn new(size: i32) -> io::Result<Self> {
+        // Without EGL_PLATFORM=wayland, app launchers with DISPLAY set can route
+        // eglGetDisplay(DEFAULT) through X11/Xwayland and fall back to llvmpipe.
+        if std::env::var_os("EGL_PLATFORM").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_some()
+        {
+            std::env::set_var("EGL_PLATFORM", "wayland");
+        }
         let egl = Egl::load()?;
         let mut this = Self {
             egl,
