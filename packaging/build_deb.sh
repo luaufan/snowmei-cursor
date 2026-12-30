@@ -50,13 +50,13 @@ Section: x11
 Priority: optional
 Architecture: $ARCH
 Maintainer: luaufan <cyclic@luau.software>
-Depends: libc6, libgtk-4-1, libgtk4-layer-shell0, libcairo2, libegl1, libgles2
+Depends: libc6, libgtk-4-1, libgtk4-layer-shell0, libcairo2, libegl1, libgles2, libfontconfig1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0
 Recommends: pipewire-bin
 Homepage: https://github.com/luaufan/snowmei-cursor
-Description: Animated 3D SDF Snowmei desktop cursor for fht-compositor
- Native Rust click-through Wayland layer-shell desktop pet and GTK4 settings
- panel featuring 17 smooth procedural animations, global click/drag/scroll
- reactions, PipeWire sound effects, and an optional XCursor theme.
+Description: Animated 3D SDF Snowmei desktop cursor for Wayland
+ Native Rust click-through Wayland layer-shell desktop pet and GPUI settings
+ app supporting fht-compositor, Hyprland, Sway, Niri, and other wlroots
+ compositors.
 EOF
 
 dpkg-deb --build --root-owner-group "$STAGE" "$OUT"

@@ -125,24 +125,31 @@ fn run() -> io::Result<bool> {
         return Ok(true);
     }
     if args.self_test {
-        let mut fht = ipc::Fht::discover()?;
-        let position = fht.cursor().ok();
-        let out = fht.primary_output();
+        let mut backend = ipc::Compositor::discover();
+        let position = backend.cursor().ok();
+        let out = backend.primary_output();
         let devices = if args.no_input {
             input::PointerDevices::default()
         } else {
             input::PointerDevices::open()
         };
+        let ok = position.is_some() || (!backend.supports_cursor() && devices.active());
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "status": if position.is_some() { "ok" } else { "error" }, "socket": fht.path,
-                "output": {"name": out.name, "size": out.size}, "cursor_position": position,
-                "clips_available": snowmei_core::rig::CLIPS.len(), "coats_available": snowmei_core::rig::COATS.len(),
-                "pointer_devices": devices.paths().collect::<Vec<_>>(), "config_path": config_path(),
+                "status": if ok { "ok" } else { "error" },
+                "backend": backend.name(),
+                "cursor_source": if backend.supports_cursor() { "ipc" } else { "evdev" },
+                "socket": backend.endpoint(),
+                "output": {"name": out.name, "size": out.size},
+                "cursor_position": position,
+                "clips_available": snowmei_core::rig::CLIPS.len(),
+                "coats_available": snowmei_core::rig::COATS.len(),
+                "pointer_devices": devices.paths().collect::<Vec<_>>(),
+                "config_path": config_path(),
             }))?
         );
-        return Ok(position.is_some());
+        return Ok(ok);
     }
     if let Some(path) = &args.qa {
         let cfg = args.effective(Config::load(&config_path()));

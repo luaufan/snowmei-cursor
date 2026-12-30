@@ -2,7 +2,7 @@ use crate::{
     gl::Frame,
     gtk::{self, Layer, Ui},
     input::PointerDevices,
-    ipc::{CursorPoll, Fht, Output},
+    ipc::{Compositor, CursorPoll, Output},
     paint::{self, Cairo, CairoContext, Canvas, Scene, Sprite},
     Args,
 };
@@ -33,9 +33,11 @@ pub fn run(args: Args) -> io::Result<()> {
         eprintln!("Snowmei overlay is already running.");
         return Ok(());
     };
-    let mut fht = Fht::discover()?;
-    let pos = fht.cursor().ok();
-    let output = fht.output_at(pos);
+    let mut backend = Compositor::discover();
+    let backend_name = backend.name();
+    let cursor_from_ipc = backend.supports_cursor();
+    let pos = backend.cursor().ok();
+    let output = backend.output_at(pos);
     let initial = pos.unwrap_or([
         output.origin[0] + output.size[0] / 2.0,
         output.origin[1] + output.size[1] / 2.0,
@@ -69,8 +71,9 @@ pub fn run(args: Args) -> io::Result<()> {
         .unwrap_or_default()
         .as_nanos() as u64;
     let ctl = Server::bind()?;
-    let poll = CursorPoll::start(fht, initial)?;
-    let state = State::new(output.local(initial), &cfg, seed);
+    let poll = CursorPoll::start(backend, initial)?;
+    let local_initial = output.local(initial);
+    let state = State::new(local_initial, &cfg, seed);
     let window_ptr = unsafe { (ui.gtk.gtk_window_new)() };
     let area = unsafe { (ui.gtk.gtk_drawing_area_new)() };
     let mut data = Box::new(RefCell::new(Overlay {
@@ -80,6 +83,9 @@ pub fn run(args: Args) -> io::Result<()> {
         area,
         loop_ptr: null_mut(),
         args,
+        backend_name,
+        cursor_from_ipc,
+        virtual_cursor: local_initial,
         output,
         cfg_path: path.clone(),
         mtime: mtime(&path),
@@ -144,10 +150,11 @@ pub fn run(args: Args) -> io::Result<()> {
     window.signals();
     let state = data.borrow();
     println!(
-        "[snowmei-cursor] Active on {} ({}x{}), coat={}, size={}px, global_input={}",
+        "[snowmei-cursor] Active on {} ({}x{}), backend={}, coat={}, size={}px, global_input={}",
         state.output.name,
         state.output.size[0],
         state.output.size[1],
+        state.backend_name,
         state.cfg.coat,
         state.cfg.size,
         state.pointer.as_ref().is_some_and(PointerDevices::active)
@@ -172,6 +179,9 @@ struct Overlay<'a> {
     area: Ptr,
     loop_ptr: Ptr,
     args: Args,
+    backend_name: &'static str,
+    cursor_from_ipc: bool,
+    virtual_cursor: [f64; 2],
     output: Output,
     cfg_path: PathBuf,
     mtime: Option<SystemTime>,
@@ -229,7 +239,7 @@ impl Overlay<'_> {
                     None
                 };
                 json!({"ok": true, "paused": self.cfg.paused, "clip": self.state.clip.id(), "coat": self.cfg.coat,
-                "size": self.cfg.size, "output": self.output.name,
+                "size": self.cfg.size, "output": self.output.name, "backend": self.backend_name,
                 "resting": self.state.resting_corner || self.state.resting_video,
                 "resting_mode": resting_mode,
                 "global_input": self.pointer.as_ref().is_some_and(PointerDevices::active)})
@@ -311,21 +321,31 @@ impl Overlay<'_> {
         self.next_frame =
             now + period - Duration::from_nanos((late.as_nanos() % period.as_nanos()) as u64);
         self.last_frame = now;
-        let raw_motion = if let Some(pointer) = &mut self.pointer {
+        let (raw_motion, raw_delta) = if let Some(pointer) = &mut self.pointer {
             pointer.drain(now, &mut self.events);
-            pointer.take_rel_motion()
+            (pointer.take_rel_motion(), pointer.take_rel_delta())
         } else {
-            0.0
+            (0.0, [0.0, 0.0])
         };
-        let cursor = self.output.local(self.poll.position());
+        let cursor = if self.cursor_from_ipc {
+            self.output.local(self.poll.position())
+        } else {
+            self.virtual_cursor[0] =
+                (self.virtual_cursor[0] + raw_delta[0]).clamp(0.0, self.output.size[0].max(1.0));
+            self.virtual_cursor[1] =
+                (self.virtual_cursor[1] + raw_delta[1]).clamp(0.0, self.output.size[1].max(1.0));
+            self.virtual_cursor
+        };
         let focused = self.poll.focused_window();
-        self.state.update_lock(
-            cursor,
-            raw_motion,
-            focused.map(|w| w.id),
-            self.output.size,
-            &self.cfg,
-        );
+        if self.cursor_from_ipc {
+            self.state.update_lock(
+                cursor,
+                raw_motion,
+                focused.map(|w| w.id),
+                self.output.size,
+                &self.cfg,
+            );
+        }
         self.state.update_video_rest(
             cursor,
             focused.map(|w| w.id),
@@ -354,11 +374,14 @@ unsafe extern "C" fn tick(data: Ptr) -> c_int {
     }
     1
 }
-unsafe extern "C" fn draw(_area: Ptr, cr: *mut CairoContext, _w: c_int, _h: c_int, data: Ptr) {
+unsafe extern "C" fn draw(_area: Ptr, cr: *mut CairoContext, w: c_int, h: c_int, data: Ptr) {
     let Ok(mut state) = (&*data.cast::<RefCell<Overlay<'_>>>()).try_borrow_mut() else {
         return;
     };
     let state = &mut *state;
+    if state.output.name == "default" && w > 0 && h > 0 {
+        state.output.size = [f64::from(w), f64::from(h)];
+    }
     if state.cfg.paused {
         return;
     }

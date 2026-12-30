@@ -65,6 +65,7 @@ pub struct PointerDevices {
     files: Vec<(PathBuf, File)>,
     next_scan: Option<Instant>,
     rel_motion: f64,
+    rel_delta: [f64; 2],
 }
 impl PointerDevices {
     fn refresh(&mut self) {
@@ -111,6 +112,10 @@ impl PointerDevices {
         std::mem::take(&mut self.rel_motion)
     }
 
+    pub fn take_rel_delta(&mut self) -> [f64; 2] {
+        std::mem::take(&mut self.rel_delta)
+    }
+
     pub fn drain(&mut self, now: Instant, events: &mut Vec<PointerEvent>) {
         let mut rel_dx = 0.0_f64;
         let mut rel_dy = 0.0_f64;
@@ -152,6 +157,8 @@ impl PointerDevices {
             true
         });
         self.rel_motion += rel_dx.hypot(rel_dy);
+        self.rel_delta[0] += rel_dx;
+        self.rel_delta[1] += rel_dy;
         if self.next_scan.is_none_or(|time| now >= time) {
             self.refresh();
             self.next_scan = Some(now + Duration::from_secs(2));
